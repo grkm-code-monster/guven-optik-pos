@@ -23,6 +23,7 @@ import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import { faturaAlacakHesabi, faturaSirketi, odooTahsilatOlustur, odooTahsilatiFaturayaBagla, tahsilatYevmiyesi } from '../odoo/odoo-tahsilat';
 import { calculateCommission } from '../payments/commission.service';
 import { parseGs1DataMatrix } from '../odoo/gs1-parser.util';
+import { validateSalePickingsFromBranch, zorlaTeslimEt } from '../odoo/odoo-delivery.util';
 import { resolvePosLineTax } from '../odoo/odoo-tax.util';
 import { calcInclusiveLineAmounts } from './sale-tax.util';
 
@@ -667,6 +668,9 @@ const GECMIS_AD: Record<string, string> = {
   ODOO_TAHSILAT_BAGLANAMADI: 'Odoo tahsilatı faturaya bağlanamadı',
   MUDAHALE_LOT: 'Lot / UTS düzeltme',
   MUDAHALE_FIYAT: 'Fiyat / indirim / KDV düzeltme',
+  MUDAHALE_KALEM: 'Kalem ekle / çıkar / değiştir',
+  MUDAHALE_KALEM_YARIM: 'Kalem düzeltme YARIM KALDI',
+  MUDAHALE_DEGISIM: 'Çerçeve değişimi (script)',
 };
 
 export async function duzeltmeGecmisi(saleId: string) {
@@ -1008,7 +1012,7 @@ async function fiyatPlanla(saleId: string, g: FiyatGirdi) {
   if (odoo.so) {
     const soCid = odoo.so.company_id?.[0] ?? 1;
     const [soTam] = (await execute('sale.order', 'read', [[odoo.so.id], ['order_line', 'state', 'locked']], TUM)) as any[];
-    if (soTam?.locked) engeller.push(`Odoo sipariş ${odoo.so.name} kilitli — önce kilidi açılmalı.`);
+    if (soTam?.locked) satirlar.push(`Odoo sipariş ${odoo.so.name} kilitli — işlem için kilidi açılır, bitince yeniden kilitlenir.`);
     const soSatirlar = (await execute('sale.order.line', 'read', [soTam.order_line, ['product_id', 'price_unit', 'discount', 'tax_id', 'product_uom_qty', 'price_total', 'invoice_lines', 'display_type']], TUM)) as Array<OdooSoSatir & { display_type: string | false }>;
     const faturaSatirlar = odoo.fatura
       ? ((await execute('account.move.line', 'search_read', [[['move_id', '=', odoo.fatura.id], ['display_type', '=', 'product']]], { fields: ['sale_line_ids', 'price_unit', 'discount', 'tax_ids', 'quantity'], ...TUM })) as OdooFaturaSatir[])
@@ -1055,6 +1059,17 @@ export async function fiyatDuzeltPlan(saleId: string, g: FiyatGirdi): Promise<Pl
   return { satirlar: p.satirlar, uyarilar: p.uyarilar, engeller: p.engeller };
 }
 
+/** Odoo siparişi kilitliyse kilidini açar; açtıysa true döner (iş bitince siparisKilitle çağrılmalı). */
+async function siparisKilidiAc(soId: number, cid: number) {
+  const [so] = (await execute('sale.order', 'read', [[soId], ['locked']], TUM)) as any[];
+  if (!so?.locked) return false;
+  await cagir('sale.order', 'action_unlock', [[soId]], sirketCtx(cid));
+  return true;
+}
+async function siparisKilitle(soId: number, cid: number) {
+  await cagir('sale.order', 'action_lock', [[soId]], sirketCtx(cid));
+}
+
 async function faturaSatirlariYaz(f: OdooFatura, yazilacak: Array<{ fsId: number; vals: Record<string, unknown> }>) {
   const ctx = sirketCtx(f.company_id[0]);
   await cagir('account.move', 'button_draft', [[f.id]], ctx);
@@ -1079,8 +1094,13 @@ export async function fiyatDuzeltUygula(saleId: string, g: FiyatGirdi, sebep: st
     return notlar.length ? `geri alma notları: ${notlar.join('; ')}` : 'Odoo eski hâline döndürüldü';
   };
 
+  let kilitliydi = false;
   if (odoo.so) {
+    let kilitAcildi = false;
     try {
+      kilitAcildi = await siparisKilidiAc(odoo.so.id, soCid);
+      kilitliydi = kilitAcildi;
+      if (kilitAcildi) geriAdim.push(async () => { await siparisKilitle(odoo.so.id, soCid); });
       const soYaz = eslesme.filter((e) => e.so);
       // 1) sipariş satırları
       for (const e of soYaz) {
@@ -1135,6 +1155,7 @@ export async function fiyatDuzeltUygula(saleId: string, g: FiyatGirdi, sebep: st
         if (h.length) throw new Error(`tahsilatlar faturaya bağlanamadı: ${h.join('; ')}`);
         yapilan.push('tahsilatlar faturaya bağlandı');
       }
+      if (kilitAcildi) { await siparisKilitle(odoo.so.id, soCid); kilitAcildi = false; }
     } catch (e) {
       const geri = await odooGeriAl();
       throw mudahaleHatasi(`Odoo adımı başarısız, POS'a dokunulmadı: ${(e as Error).message} (${geri})`);
@@ -1209,8 +1230,373 @@ export async function fiyatDuzeltUygula(saleId: string, g: FiyatGirdi, sebep: st
       });
     });
   } catch (e) {
+    if (kilitliydi && odoo.so) { try { await siparisKilidiAc(odoo.so.id, soCid); } catch { /* geri almada raporlanır */ } }
     const geri = odoo.so ? await odooGeriAl() : '';
     throw mudahaleHatasi(`POS kaydı yazılamadı, hiçbir şey değiştirilmedi: ${(e as Error).message}${geri ? ` (${geri})` : ''}`);
+  }
+  return { ok: true, satirlar: p.satirlar, uyarilar: p.uyarilar, odoo: yapilan };
+}
+
+// ───────────────────────── KALEM EKLE / ÇIKAR / DEĞİŞTİR (Faz 2b-2) ─────────────────────────
+//
+// E-fatura GÖNDERİLMEMİŞ satışta (27.11 Hamide Yıldırım XBLACK→HAWK düzeltmesindeki adımların genel hâli):
+//   ÇIKAR    : ürün Odoo'da iade alınır (teslimattan iade, şube stoğuna döner), sipariş satırı 0, fatura satırı silinir, POS kalemi İPTAL.
+//   DEĞİŞTİR : eski ürün iade + yeni ürün şubeden teslim; fatura satırının ürünü/fiyatı değişir; POS kalemi yeni ürün olur.
+//   EKLE     : yeni ürün siparişe eklenir, şubeden teslim edilir, faturaya satır eklenir, POS'a kalem eklenir.
+// Toplam değişirse fark AYNI işlemde kapatılır (Faz 2b-1 ile aynı: yeni ödeme ya da seçilen ödemeden düşme).
+// Kilitli sipariş otomatik açılır/kapanır. Stok hareketi (iade/teslim) yapıldıktan sonra bir adım hata verirse
+// otomatik GERİ ALINMAZ (iade/teslim geri alınması yeni stok hareketi demektir): iş durur, ne yapıldığı geçmişe
+// "YARIM" olarak yazılır ve ekranda gösterilir.
+
+export type KalemIslem =
+  | { tip: 'CIKAR'; itemId: string }
+  | { tip: 'DEGISTIR'; itemId: string; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number }
+  | { tip: 'EKLE'; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number };
+export type KalemGirdi = { islemler: KalemIslem[]; farkEkle?: YeniOdemeGirdi | null; farkAzaltPaymentId?: string | null };
+
+const posAd = (dn: string) => { const m = String(dn).match(/^(.*?)\s*\((.*)\)\s*$/); return m ? [m[1].trim(), ...m[2].split(',').map((x) => x.trim())].join(' / ') : String(dn); };
+
+/** Satış ekranında ürün arama: barkod / ürün kodu / ad / lot / UTS → aktif varyantlar ve şubedeki lotları. */
+export async function urunAra(saleId: string, q: string) {
+  const sale = await satisGetir(saleId);
+  const kod = q.trim();
+  if (kod.length < 2) return { urunler: [] };
+  const branch = await prisma.branch.findUnique({ where: { id: sale.branchId } });
+  const terim = new Set<string>([kod]);
+  const gs1 = parseGs1DataMatrix(kod);
+  if (gs1?.gtin13) { terim.add(gs1.gtin13); terim.add('0' + gs1.gtin13); }
+  if (gs1?.lot) terim.add(gs1.lot);
+  const pids = new Set<number>();
+  for (const t of terim) {
+    const ps = (await execute('product.product', 'search', [['|', '|', ['barcode', '=', t], ['default_code', '=', t], ['name', 'ilike', t]]], { limit: 15, ...TUM })) as number[];
+    ps.forEach((x) => pids.add(x));
+    const ls = (await execute('stock.lot', 'search_read', [['|', ['name', '=', t], ['x_uts_kodu', '=', t]]], { fields: ['product_id'], limit: 10, ...TUM })) as any[];
+    ls.forEach((l) => l.product_id && pids.add(l.product_id[0]));
+  }
+  const ids = [...pids].slice(0, 15);
+  if (!ids.length) return { urunler: [] };
+  const ps = (await execute('product.product', 'read', [ids, ['display_name', 'barcode', 'lst_price', 'active', 'tracking']], TUM)) as any[];
+  const qs = branch?.odooLocationId
+    ? ((await execute('stock.quant', 'search_read', [[['product_id', 'in', ids], ['location_id', '=', branch.odooLocationId], ['quantity', '>', 0]]], { fields: ['product_id', 'lot_id', 'quantity'], ...TUM })) as any[])
+    : [];
+  return {
+    urunler: ps.filter((p) => p.active).map((p) => ({
+      id: p.id, ad: p.display_name, barkod: p.barcode || null, fiyat: Number(p.lst_price) || 0,
+      lotlar: qs.filter((x) => x.product_id[0] === p.id && x.lot_id).map((x) => ({ id: x.lot_id[0], ad: x.lot_id[1], adet: x.quantity })),
+      subeStok: qs.filter((x) => x.product_id[0] === p.id).reduce((s, x) => s + Number(x.quantity), 0),
+    })),
+  };
+}
+
+/** Bitmiş teslimattan TEK ürünün iadesi (to_refund): verilen lotla şube stoğuna geri alınır. */
+async function teslimattanIade(pickingId: number, cid: number, productId: number, lotAd: string | null) {
+  const kw = { context: { allowed_company_ids: [cid, ...ODOO_ALL_COMPANY_IDS.filter((c) => c !== cid)], company_id: cid, active_id: pickingId, active_ids: [pickingId], active_model: 'stock.picking' } };
+  const wid = Number(await cagir('stock.return.picking', 'create', [{ picking_id: pickingId }], kw));
+  const [w] = (await execute('stock.return.picking', 'read', [[wid], ['product_return_moves']], kw)) as any[];
+  const sat = (await execute('stock.return.picking.line', 'read', [w.product_return_moves, ['product_id']], kw)) as any[];
+  if (!sat.some((x) => x.product_id[0] === productId)) throw new Error(`iade sihirbazında ürün #${productId} yok`);
+  for (const x of sat) await cagir('stock.return.picking.line', 'write', [[x.id], { quantity: x.product_id[0] === productId ? 1 : 0, to_refund: true }], kw);
+  const r = (await cagir('stock.return.picking', 'create_returns', [[wid]], kw)) as any;
+  const yeni = Number(r?.res_id);
+  if (!yeni) throw new Error('iade teslimatı oluşmadı');
+  const lotlar = lotAd ? [{ productId, lotNo: lotAd, qty: 1 }] : [];
+  const on = await zorlaTeslimEt(yeni, cid, lotlar, false);
+  const st = on.plan.flatMap((k) => k.satirlar);
+  if (lotAd && (st.length !== 1 || st[0].kaynak !== 'POS' || st[0].lotAdi !== lotAd)) throw new Error(`iade teslimatında lot planı beklenmedik (iade #${yeni} taslak bırakıldı)`);
+  await zorlaTeslimEt(yeni, cid, lotlar, true);
+  const [p] = (await execute('stock.picking', 'read', [[yeni], ['name', 'state']], TUM)) as any[];
+  if (p?.state !== 'done') throw new Error(`iade teslimatı tamamlanmadı (${p?.name} ${p?.state})`);
+  return p.name as string;
+}
+
+async function kalemPlanla(saleId: string, g: KalemGirdi) {
+  const satirlar: string[] = [];
+  const uyarilar: string[] = [];
+  const engeller: string[] = [];
+  const sale = await satisGetir(saleId);
+  durumKontrol(sale.status, engeller);
+  if (gunTR(sale.createdAt) < KILIT_GUN) engeller.push(`Satış ${trYaz(sale.createdAt)} tarihli — Ekim ve öncesine dokunulmaz.`);
+  if (sale.eFaturaDurum === 'GONDERILDI') engeller.push('E-fatura gönderilmiş — resmi belge değişmez. Kalem değişikliği için iptal + yeniden giriş (Faz 3) gerekir.');
+  if (!g.islemler.length || g.islemler.length > 5) throw mudahaleHatasi('1 ile 5 arasında kalem işlemi girin.');
+  const branch = await prisma.branch.findUnique({ where: { id: sale.branchId } });
+  const items = await prisma.saleItem.findMany({ where: { saleId, status: { not: 'VOID' } }, include: { product: { select: { name: true } } } });
+  const odoo = await odooBilgi(sale);
+  if (!odoo.so) engeller.push("Satış Odoo'ya gönderilmemiş — kalem değişikliği bu ekrandan yapılamaz.");
+  const soCid = odoo.so?.company_id?.[0] ?? 1;
+  const soSatir = odoo.so ? ((await execute('sale.order.line', 'read', [((await execute('sale.order', 'read', [[odoo.so.id], ['order_line']], TUM)) as any[])[0].order_line, ['product_id', 'product_uom_qty', 'qty_delivered', 'price_unit', 'discount', 'tax_id', 'price_total', 'display_type']], TUM)) as any[]) : [];
+  const faturaSatir = odoo.fatura ? ((await execute('account.move.line', 'search_read', [[['move_id', '=', odoo.fatura.id], ['display_type', '=', 'product']]], { fields: ['sale_line_ids', 'price_unit', 'discount', 'tax_ids', 'quantity', 'price_total'], ...TUM })) as any[]) : [];
+  const mls = await satisHareketSatirlari(sale.odooSaleOrderId);
+  const acikTeslimat = odoo.so ? ((await execute('stock.picking', 'search_count', [[['sale_id', '=', odoo.so.id], ['state', 'not in', ['done', 'cancel']]]], TUM)) as number) : 0;
+  if (acikTeslimat) engeller.push(`Odoo siparişinde bitmemiş ${acikTeslimat} teslimat var — önce o tamamlanmalı.`);
+  if (!branch?.odooLocationId) engeller.push('Şubenin Odoo stok yeri tanımlı değil.');
+
+  type Eski = { item: (typeof items)[number]; ad: string; soLine: any | null; fs: any | null; ml: SatisMl | null; productId: number | null };
+  type Yeni = { productId: number; ad: string; posAd: string; categId: number | null; lotId: number | null; lotAd: string | null; unitPrice: number; discount: number; taxRate: number; lineTotal: number; taxAmount: number; taxId: number | null; priceUnit: number; discountPct: number };
+  const kullanilanSo = new Set<number>(); const kullanilanMl = new Set<number>();
+  const adimlar: Array<{ tip: KalemIslem['tip']; eski?: Eski; yeni?: Yeni }> = [];
+  let fark = 0;
+  for (const [i, is] of g.islemler.entries()) {
+    const no = `${i + 1}. işlem: `;
+    let eski: Eski | undefined; let yeni: Yeni | undefined;
+    if (is.tip === 'CIKAR' || is.tip === 'DEGISTIR') {
+      const it = items.find((x) => x.id === is.itemId);
+      if (!it) throw mudahaleHatasi(`${no}kalem bu satışta yok.`);
+      const ad = it.odooProductName ?? it.product?.name ?? 'Ürün';
+      const pid = it.odooProductId ? parseInt(it.odooProductId, 10) : null;
+      if (it.qty !== 1) engeller.push(`${no}${ad} ${it.qty} adet — bu ekran 1 adetlik kalemleri değiştirir.`);
+      let soLine: any = null; let fs: any = null; let ml: SatisMl | null = null;
+      if (pid && odoo.so) {
+        soLine = soSatir.filter((l) => !l.display_type && l.product_id?.[0] === pid && !kullanilanSo.has(l.id) && l.product_uom_qty === it.qty)
+          .sort((a, b) => Math.abs(a.price_total - Number(it.lineTotal)) - Math.abs(b.price_total - Number(it.lineTotal)))[0] ?? null;
+        if (!soLine) engeller.push(`${no}${ad}: Odoo siparişinde karşılık gelen satır yok.`);
+        else {
+          kullanilanSo.add(soLine.id);
+          if (odoo.fatura) { fs = faturaSatir.find((f) => f.sale_line_ids?.includes(soLine.id)) ?? null; if (!fs) engeller.push(`${no}${ad}: faturada satırı yok.`); }
+          const aday = mls.filter((m) => m.productId === pid && !kullanilanMl.has(m.id));
+          ml = aday.find((m) => m.lotAdi === it.lotNo || (it.lotNo && m.utsKodu === it.lotNo)) ?? aday[0] ?? null;
+          if (soLine.qty_delivered > 0 && !ml) engeller.push(`${no}${ad}: teslim edilmiş görünüyor ama teslimat satırı bulunamadı.`);
+          if (ml) kullanilanMl.add(ml.id);
+        }
+      } else if (!pid) uyarilar.push(`${no}${ad}: Odoo ürünü olmayan kalem — sadece POS'ta değişir.`);
+      eski = { item: it, ad, soLine, fs, ml, productId: pid };
+      fark -= Number(it.lineTotal);
+      if (it.status === 'IN_LAB' || it.status === 'ORDERED') uyarilar.push(`${no}${ad} kalemi "${it.status === 'IN_LAB' ? 'atölyede' : 'siparişte'}" — bağlı cam/atölye kaydı varsa elle kontrol edin.`);
+    }
+    if (is.tip === 'DEGISTIR' || is.tip === 'EKLE') {
+      const [p] = (await execute('product.product', 'read', [[is.productId], ['display_name', 'active', 'categ_id', 'tracking', 'company_id']], TUM)) as any[];
+      if (!p?.active) { engeller.push(`${no}seçilen ürün bulunamadı ya da arşivde.`); continue; }
+      const up = yuvarla(Number(is.unitPrice)); const dc = yuvarla(Number(is.discount)); const tr = Number(is.taxRate);
+      if (!(up >= 0) || !(dc >= 0) || dc > up + 0.005) engeller.push(`${no}fiyat/indirim geçersiz.`);
+      if (![0, 1, 10, 20].includes(tr)) engeller.push(`${no}KDV %0, %1, %10 ya da %20 olmalı.`);
+      let lotAd: string | null = null;
+      if (is.lotId) {
+        const [l] = (await execute('stock.lot', 'read', [[is.lotId], ['name', 'product_id']], TUM)) as any[];
+        if (!l || l.product_id?.[0] !== is.productId) engeller.push(`${no}seçilen lot bu ürüne ait değil.`);
+        else lotAd = l.name;
+      }
+      const stok = branch?.odooLocationId ? ((await execute('stock.quant', 'search_read', [[['product_id', '=', is.productId], ['location_id', '=', branch.odooLocationId], ...(is.lotId ? [['lot_id', '=', is.lotId]] : [])]], { fields: ['quantity'], ...TUM })) as any[]).reduce((s, x) => s + Number(x.quantity), 0) : 0;
+      if (stok < 1) uyarilar.push(`${no}${p.display_name}${lotAd ? ` (lot ${lotAd})` : ''} şubede stokta görünmüyor — teslimatta eksiye düşer.`);
+      if (p.tracking !== 'none' && !lotAd) uyarilar.push(`${no}lot seçilmedi — Odoo şubedeki serbest bir lotu düşer.`);
+      const { taxAmount, lineTotal } = calcInclusiveLineAmounts({ unitPrice: up, qty: 1, discount: dc, taxRate: tr });
+      const t = await resolvePosLineTax({ companyId: soCid, taxRate: tr, unitPriceInclusive: up });
+      yeni = { productId: is.productId, ad: p.display_name, posAd: posAd(p.display_name), categId: p.categ_id ? p.categ_id[0] : null, lotId: is.lotId ?? null, lotAd, unitPrice: up, discount: dc, taxRate: tr,
+        lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)), taxId: t.taxId, priceUnit: t.priceUnit, discountPct: up > 0 ? Math.min(100, (dc / up) * 100) : 0 };
+      fark += yeni.lineTotal;
+    }
+    adimlar.push({ tip: is.tip, eski, yeni });
+  }
+  fark = yuvarla(fark);
+  const eskiToplam = Number(sale.netTotal);
+
+  satirlar.push(`Satış ${sale.referansNo ?? sale.id} — ${sale.customer.name}`);
+  for (const a of adimlar) {
+    if (a.tip === 'CIKAR') satirlar.push(`ÇIKAR: ${a.eski!.ad} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.ml ? ` — lot ${a.eski!.ml.lotAdi} iade alınır, ${a.eski!.ml.locationAdi} stoğuna döner` : ''}`);
+    if (a.tip === 'DEGISTIR') satirlar.push(`DEĞİŞTİR: ${a.eski!.ad} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.ml ? ` [lot ${a.eski!.ml.lotAdi} iade]` : ''} → ${a.yeni!.posAd} (${tl(a.yeni!.lineTotal)})${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd} teslim]` : ''}`);
+    if (a.tip === 'EKLE') satirlar.push(`EKLE: ${a.yeni!.posAd} — fiyat ${tl(a.yeni!.unitPrice)}, indirim ${tl(a.yeni!.discount)}, KDV %${a.yeni!.taxRate} → ${tl(a.yeni!.lineTotal)}${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd}]` : ''}`);
+  }
+  satirlar.push(`Satış toplamı: ${tl(eskiToplam)} → ${tl(yuvarla(eskiToplam + fark))}${fark ? ` (${fark > 0 ? '+' : ''}${tl(fark)})` : ''}`);
+
+  // ── fark (Faz 2b-1 ile aynı kurallar)
+  const vardiya = new Map<string, VardiyaEtki>();
+  let ekle: OdemeIc | null = null;
+  let azalt: { pay: (typeof sale.payments)[number]; yeniTutar: number; odoo: OdooTahsilat | null; hareket: { id: string; amount: number } | null; yeniNet: number; yeniKomTutar: number | null } | null = null;
+  if (fark > 0.005) {
+    if (!g.farkEkle) engeller.push(`Toplam ${tl(fark)} artıyor — farkın nasıl ödendiğini seçin.`);
+    else {
+      ekle = await yeniOdemeHazirla(sale, { ...g.farkEkle, tutar: fark }, saatTR(new Date()), engeller, uyarilar);
+      if (ekle) { satirlar.push(`YENİ ödeme: ${TUR_AD[ekle.tur]} ${tl(ekle.tutar)} — ${trYaz(ekle.an)}${ekle.bankAd ? ` — ${ekle.bankAd}` : ''}`); if (ekle.shift) vardiyaEtkiEkle(vardiya, ekle.shift, ekle.tutar); }
+    }
+  } else if (fark < -0.005) {
+    const pay = sale.payments.find((p) => p.id === g.farkAzaltPaymentId);
+    if (!pay) engeller.push(`Toplam ${tl(-fark)} azalıyor — hangi ödemeden düşüleceğini seçin.`);
+    else if (!DUZELTILEBILIR.includes(pay.paymentType)) engeller.push(`${TUR_AD[pay.paymentType]} ödemesinden düşülemez.`);
+    else if (Number(pay.grossAmount) + fark < -0.005) engeller.push(`Seçilen ödeme (${tl(Number(pay.grossAmount))}) farktan küçük.`);
+    else if (gunTR(pay.createdAt) < KILIT_GUN) engeller.push('Seçilen ödeme Ekim ve öncesinde — dokunulmaz.');
+    else {
+      const yeniTutar = yuvarla(Number(pay.grossAmount) + fark);
+      let yeniNet = yeniTutar; let yeniKomTutar: number | null = null;
+      if (pay.paymentType === PaymentType.CARD && pay.commissionRate != null) { yeniKomTutar = yuvarla(yeniTutar * Number(pay.commissionRate)); yeniNet = yuvarla(yeniTutar - yeniKomTutar); }
+      let hareket: { id: string; amount: number } | null = null;
+      if (pay.paymentType === PaymentType.CASH) {
+        const v = await vardiyaBul(pay.tahsilatBranchId ?? sale.branchId, pay.createdAt);
+        if (v && v.an.getTime() === pay.createdAt.getTime()) vardiyaEtkiEkle(vardiya, v.shift, fark);
+        const h = await prisma.cashMovement.findFirst({ where: { type: CashMovementType.CASH_IN, description: `SALE_CASH_PAYMENT:${saleId}`, amount: pay.grossAmount } });
+        if (h) hareket = { id: h.id, amount: Number(h.amount) };
+      }
+      let eo: OdooTahsilat | null = null;
+      if (pay.paymentType !== PaymentType.OPEN_ACCOUNT && odoo.fatura) {
+        eo = tahsilatEslestir(odoo.tahsilatlar, pay.paymentType, Number(pay.grossAmount), gunTR(pay.createdAt), new Set());
+        if (!eo) engeller.push("Düşülecek ödemenin Odoo tahsilatı bulunamadı.");
+      }
+      azalt = { pay, yeniTutar, odoo: eo, hareket, yeniNet, yeniKomTutar };
+      satirlar.push(`Ödeme düşülür: ${TUR_AD[pay.paymentType]} ${tl(Number(pay.grossAmount))} → ${tl(yeniTutar)}${yeniTutar === 0 ? ' (satır silinir)' : ''}`);
+    }
+  }
+  satirlar.push(...vardiyaSatirlari(vardiya, uyarilar));
+  if (odoo.so) {
+    const [so] = (await execute('sale.order', 'read', [[odoo.so.id], ['locked']], TUM)) as any[];
+    satirlar.push(`Odoo ${odoo.so.name}${so?.locked ? ' (kilitli — açılıp yeniden kilitlenir)' : ''}: eski satırlar 0 adet, yeni satırlar eklenir; iade ve teslimatlar ${branch?.name ?? 'şube'} stoğundan.`);
+    if (odoo.fatura) satirlar.push(`Odoo fatura ${odoo.fatura.name}: taslağa → satırlar güncellenir → yeniden onay → tahsilatlar bağlanır.`);
+  }
+  uyarilar.push('İade/teslim yapıldıktan sonra bir adım hata verirse otomatik geri alınmaz; ekranda ne yapıldığı yazar ve geçmişe "YARIM" olarak kaydedilir.');
+  return { satirlar, uyarilar, engeller, sale, branch, odoo, soCid, adimlar, fark, ekle, azalt, vardiya };
+}
+
+export async function kalemDuzeltPlan(saleId: string, g: KalemGirdi): Promise<PlanSonuc> {
+  const p = await kalemPlanla(saleId, g);
+  return { satirlar: p.satirlar, uyarilar: p.uyarilar, engeller: p.engeller };
+}
+
+export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: string, userId: string) {
+  const p = await kalemPlanla(saleId, g);
+  if (p.engeller.length) throw mudahaleHatasi(`Uygulanamaz: ${p.engeller.join(' | ')}`);
+  const { sale, odoo, soCid, adimlar, ekle, azalt, branch } = p;
+  const yapilan: string[] = [];
+  const teslimLot = new Map<number, string>(); // adım index → teslim edilen lot adı
+  const yeniSoSatir = new Map<number, number>();
+  let kilitAcildi = false;
+  const yarimKaydet = async (hata: string) => {
+    try {
+      await prisma.auditLog.create({ data: { userId, action: 'MUDAHALE_KALEM_YARIM', entity: 'Sale', entityId: saleId, payload: { saleId, sebep, hata, yapilan, ozet: p.satirlar } } });
+    } catch { /* ekranda zaten yazıyor */ }
+  };
+  try {
+    if (odoo.so) {
+      kilitAcildi = await siparisKilidiAc(odoo.so.id, soCid);
+      if (kilitAcildi) yapilan.push('sipariş kilidi açıldı');
+      // 1) iadeler
+      for (const a of adimlar) {
+        if (!a.eski?.ml) continue;
+        const pk = a.eski.ml;
+        const ad = await teslimattanIade(pk.pickingId, pk.companyId, pk.productId, pk.lotId ? pk.lotAdi : null);
+        yapilan.push(`${a.eski.ad} iade alındı (${ad})`);
+      }
+      // 2) eski satırlar 0
+      for (const a of adimlar) if (a.eski?.soLine) { await cagir('sale.order.line', 'write', [[a.eski.soLine.id], { product_uom_qty: 0 }], sirketCtx(soCid)); }
+      // 3) yeni satırlar
+      for (const [i, a] of adimlar.entries()) {
+        if (!a.yeni) continue;
+        const y = a.yeni;
+        const id = Number(await cagir('sale.order.line', 'create', [{ order_id: odoo.so.id, product_id: y.productId, product_uom_qty: 1, price_unit: y.priceUnit, discount: y.discountPct, ...(y.taxId ? { tax_id: [[6, 0, [y.taxId]]] } : {}) }], sirketCtx(soCid)));
+        yeniSoSatir.set(i, id);
+      }
+      if (yeniSoSatir.size) yapilan.push(`${yeniSoSatir.size} yeni sipariş satırı`);
+      // 4) yeni ürünlerin teslimi (sadece bu yeni ürünler bekliyor olmalı)
+      if (yeniSoSatir.size) {
+        const acik = (await execute('stock.picking', 'search_read', [[['sale_id', '=', odoo.so.id], ['state', 'not in', ['done', 'cancel']]]], { fields: ['id', 'move_ids'], ...TUM })) as any[];
+        const mv = acik.length ? ((await execute('stock.move', 'read', [acik.flatMap((x) => x.move_ids), ['product_id']], TUM)) as any[]) : [];
+        const bekl = adimlar.filter((a) => a.yeni).map((a) => a.yeni!.productId).sort().join(',');
+        if (mv.map((m) => m.product_id[0]).sort().join(',') !== bekl) throw new Error(`teslimatta beklenmeyen hareket var (${mv.map((m) => m.product_id[1]).join(', ') || 'yok'})`);
+        const lotlar = adimlar.filter((a) => a.yeni?.lotAd).map((a) => ({ productId: a.yeni!.productId, lotNo: a.yeni!.lotAd, qty: 1 }));
+        const t = await validateSalePickingsFromBranch(odoo.so.id, branch!.odooLocationId!, soCid, lotlar);
+        if (!t.ok) throw new Error(`teslimat: ${t.errors.join('; ')}`);
+        if (t.stoksuz.length) yapilan.push(`UYARI eksiye düştü: ${t.stoksuz.join('; ')}`);
+        const sonMl = await satisHareketSatirlari(odoo.so.id);
+        for (const [i, a] of adimlar.entries()) if (a.yeni) { const m = sonMl.filter((x) => x.productId === a.yeni!.productId).pop(); if (m) teslimLot.set(i, m.lotAdi); }
+        yapilan.push('yeni ürünler teslim edildi');
+      }
+      // 5) fatura
+      if (odoo.fatura) {
+        const f = odoo.fatura;
+        const [once] = (await execute('account.move', 'read', [[f.id], ['amount_total']], TUM)) as any[];
+        const komut: unknown[] = [];
+        let odooFark = 0;
+        for (const [i, a] of adimlar.entries()) {
+          if (a.tip === 'CIKAR' && a.eski?.fs) { komut.push([2, a.eski.fs.id]); odooFark -= Number(a.eski.fs.price_total); }
+          if (a.tip === 'DEGISTIR' && a.yeni) {
+            const vals = { product_id: a.yeni.productId, name: a.yeni.ad, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] };
+            if (a.eski?.fs) { komut.push([1, a.eski.fs.id, vals]); odooFark -= Number(a.eski.fs.price_total); } else komut.push([0, 0, { ...vals, quantity: 1 }]);
+            odooFark += a.yeni.lineTotal;
+          }
+          if (a.tip === 'EKLE' && a.yeni) {
+            komut.push([0, 0, { product_id: a.yeni.productId, name: a.yeni.ad, quantity: 1, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] }]);
+            odooFark += a.yeni.lineTotal;
+          }
+        }
+        await cagir('account.move', 'button_draft', [[f.id]], sirketCtx(f.company_id[0]));
+        if (komut.length) await cagir('account.move', 'write', [[f.id], { invoice_line_ids: komut }], sirketCtx(f.company_id[0]));
+        await cagir('account.move', 'action_post', [[f.id]], sirketCtx(f.company_id[0]));
+        const [son] = (await execute('account.move', 'read', [[f.id], ['state', 'amount_total']], TUM)) as any[];
+        const beklenen = yuvarla(Number(once.amount_total) + odooFark);
+        const tolerans = 0.05 + adimlar.reduce((s, a) => s + (a.yeni ? a.yeni.unitPrice * 0.00005 : 0), 0);
+        if (son.state !== 'posted') throw new Error('fatura yeniden onaylanamadı (taslakta kaldı)');
+        if (Math.abs(Number(son.amount_total) - beklenen) > tolerans) throw new Error(`fatura toplamı beklenen ${beklenen}, Odoo ${son.amount_total}`);
+        yapilan.push(`fatura ${f.name} yeni toplam ${son.amount_total}`);
+        // fark tahsilatları
+        const sirket = await faturaSirketi(f.id); const alacak = await faturaAlacakHesabi(f.id);
+        const ac = async (tur: PaymentType, tutar: number, gun: string, bankAd: string | null, not: string) => {
+          const yev = await tahsilatYevmiyesi(sirket, tur);
+          return odooTahsilatOlustur({ companyId: yev.companyId, journalId: yev.journalId, partnerId: odoo.so.partner_id[0], amount: tutar, date: gun, alacakHesapId: yev.yedek ? null : alacak, ref: `POS ${tur === PaymentType.TRANSFER ? 'HAVALE' : tur}${bankAd ? ' ' + bankAd : ''} - ${saleId} (${not})` });
+        };
+        if (azalt?.odoo) {
+          await odooTahsilatIptal(azalt.odoo.id, azalt.odoo.company_id[0]);
+          yapilan.push(`${azalt.odoo.name} iptal`);
+          if (azalt.yeniTutar > 0) { const bankAd = azalt.pay.bankId ? (await prisma.bank.findUnique({ where: { id: azalt.pay.bankId } }))?.name ?? null : null; const id = await ac(azalt.pay.paymentType, azalt.yeniTutar, azalt.odoo.date, bankAd, 'kalem düzeltme, düşürüldü'); yapilan.push(`yerine #${id}`); }
+        }
+        if (ekle && ekle.tur !== PaymentType.OPEN_ACCOUNT) { const id = await ac(ekle.tur, ekle.tutar, gunTR(ekle.an), ekle.bankAd, 'kalem düzeltme farkı'); yapilan.push(`fark tahsilatı #${id}`); }
+        const h = await tumTahsilatlariBagla(saleId, f);
+        if (h.length) yapilan.push(`UYARI bağlanamayan tahsilat: ${h.join('; ')}`);
+      }
+      if (kilitAcildi) { await siparisKilitle(odoo.so.id, soCid); kilitAcildi = false; yapilan.push('sipariş yeniden kilitlendi'); }
+    }
+  } catch (e) {
+    if (kilitAcildi && odoo.so) { try { await siparisKilitle(odoo.so.id, soCid); yapilan.push('sipariş yeniden kilitlendi'); } catch { yapilan.push('sipariş KİLİTLENEMEDİ'); } }
+    const m = (e as Error).message;
+    await yarimKaydet(m);
+    throw mudahaleHatasi(yapilan.length
+      ? `YARIM KALDI — Odoo adımı başarısız: ${m}. Yapılanlar: ${yapilan.join(' | ')}. POS'a dokunulmadı. Bu ekranı kapatıp bana bildirin.`
+      : `Odoo adımı başarısız, hiçbir şey değiştirilmedi: ${m}`);
+  }
+
+  // POS
+  try {
+    const placeholder = await prisma.product.findFirst({ where: { name: '__ODOO_PLACEHOLDER__' } });
+    await prisma.$transaction(async (tx) => {
+      const ornekDurum = (await tx.saleItem.findFirst({ where: { saleId, status: { not: 'VOID' } } }))?.status ?? 'DELIVERED';
+      for (const [i, a] of adimlar.entries()) {
+        if (a.tip === 'CIKAR') await tx.saleItem.update({ where: { id: a.eski!.item.id }, data: { status: 'VOID' } });
+        const y = a.yeni;
+        if (!y) continue;
+        const veri = {
+          odooProductId: String(y.productId), odooProductName: y.posAd, odooCategoryId: y.categId, lotNo: teslimLot.get(i) ?? y.lotAd,
+          unitPrice: new Prisma.Decimal(y.unitPrice), discount: new Prisma.Decimal(y.discount), taxRate: new Prisma.Decimal(y.taxRate),
+          taxAmount: new Prisma.Decimal(y.taxAmount), lineTotal: new Prisma.Decimal(y.lineTotal),
+        };
+        if (a.tip === 'DEGISTIR') await tx.saleItem.update({ where: { id: a.eski!.item.id }, data: { ...veri, ...(placeholder ? { productId: placeholder.id } : {}) } });
+        if (a.tip === 'EKLE') {
+          if (!placeholder) throw new Error('Odoo yer tutucu ürünü bulunamadı');
+          await tx.saleItem.create({ data: { saleId, productId: placeholder.id, qty: 1, status: ornekDurum === 'VOID' ? 'DELIVERED' : ornekDurum, ...veri } });
+        }
+      }
+      const tum = await tx.saleItem.findMany({ where: { saleId, status: { not: 'VOID' } } });
+      let gross = new Prisma.Decimal(0); let disc = new Prisma.Decimal(0); let tax = new Prisma.Decimal(0);
+      for (const k of tum) { gross = gross.plus(k.unitPrice.times(k.qty)); disc = disc.plus(k.discount); tax = tax.plus(k.taxAmount); }
+      await tx.sale.update({ where: { id: saleId }, data: { grossTotal: gross, discountTotal: disc, netTotal: gross.minus(disc), taxTotal: tax } });
+      const not = `${gunTR(new Date())} kalem düzeltme (${sebep})`.slice(0, 300);
+      if (ekle) {
+        await tx.payment.create({ data: { saleId, paymentType: ekle.tur, bankId: ekle.bankId, posDeviceId: ekle.posDeviceId, installment: ekle.taksit, grossAmount: new Prisma.Decimal(ekle.tutar), commissionRate: ekle.komisyonOran != null ? new Prisma.Decimal(ekle.komisyonOran) : null, commissionAmount: ekle.komisyonTutar != null ? new Prisma.Decimal(ekle.komisyonTutar) : null, netAmount: new Prisma.Decimal(ekle.net), createdAt: ekle.an, aciklama: not, createdByUserId: userId } });
+        if (ekle.tur === PaymentType.CASH && ekle.shift) await tx.cashMovement.create({ data: { branchId: ekle.shift.branchId, shiftId: ekle.shift.id, userId: sale.userId, type: CashMovementType.CASH_IN, amount: new Prisma.Decimal(ekle.tutar), description: `SALE_CASH_PAYMENT:${saleId}`, createdAt: ekle.an } });
+      }
+      if (azalt) {
+        if (azalt.yeniTutar > 0) await tx.payment.update({ where: { id: azalt.pay.id }, data: { grossAmount: new Prisma.Decimal(azalt.yeniTutar), netAmount: new Prisma.Decimal(azalt.yeniNet), ...(azalt.yeniKomTutar != null ? { commissionAmount: new Prisma.Decimal(azalt.yeniKomTutar) } : {}), aciklama: `${azalt.pay.aciklama ? azalt.pay.aciklama + ' | ' : ''}${not}`.slice(0, 1000) } });
+        else await tx.payment.delete({ where: { id: azalt.pay.id } });
+        if (azalt.hareket) { if (azalt.yeniTutar > 0) await tx.cashMovement.update({ where: { id: azalt.hareket.id }, data: { amount: new Prisma.Decimal(azalt.yeniTutar) } }); else await tx.cashMovement.delete({ where: { id: azalt.hareket.id } }); }
+      }
+      await vardiyalariUygula(tx, p.vardiya);
+      const son = await tx.payment.findMany({ where: { saleId } });
+      const sgk = yuvarla(son.filter((x) => x.paymentType === PaymentType.SGK).reduce((s, x) => s + Number(x.grossAmount), 0));
+      const vakif = yuvarla(son.filter((x) => x.paymentType === PaymentType.VAKIF).reduce((s, x) => s + Number(x.grossAmount), 0));
+      await tx.sale.update({ where: { id: saleId }, data: { sgkAmount: sgk > 0 ? new Prisma.Decimal(sgk) : null, prescriptionAmount: vakif > 0 ? new Prisma.Decimal(vakif) : null } });
+      await tx.auditLog.create({ data: { userId, action: 'MUDAHALE_KALEM', entity: 'Sale', entityId: saleId, payload: {
+        saleId, sebep, fark: p.fark, odoo: yapilan,
+        islemler: adimlar.map((a, i) => ({ tip: a.tip, eski: a.eski ? { itemId: a.eski.item.id, ad: a.eski.ad, odooProductId: a.eski.item.odooProductId, lotNo: a.eski.item.lotNo, unitPrice: a.eski.item.unitPrice.toString(), discount: a.eski.item.discount.toString(), lineTotal: a.eski.item.lineTotal.toString(), iadeLot: a.eski.ml?.lotAdi ?? null } : null, yeni: a.yeni ? { productId: a.yeni.productId, ad: a.yeni.posAd, lot: teslimLot.get(i) ?? a.yeni.lotAd, lineTotal: a.yeni.lineTotal, soSatir: yeniSoSatir.get(i) ?? null } : null })),
+        eskiToplam: { gross: sale.grossTotal.toString(), discount: sale.discountTotal.toString(), net: sale.netTotal.toString(), tax: sale.taxTotal.toString() },
+        ozet: p.satirlar,
+      } } });
+    });
+  } catch (e) {
+    await yarimKaydet(`POS yazılamadı: ${(e as Error).message}`);
+    throw mudahaleHatasi(`Odoo tamamlandı ama POS kaydı yazılamadı: ${(e as Error).message}. Yapılanlar: ${yapilan.join(' | ')}. Bana bildirin.`);
   }
   return { ok: true, satirlar: p.satirlar, uyarilar: p.uyarilar, odoo: yapilan };
 }

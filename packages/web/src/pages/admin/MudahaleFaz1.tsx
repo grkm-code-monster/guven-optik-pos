@@ -649,3 +649,184 @@ export function FiyatBolumu({ saleId, items, payments, branchId, eFaturaGitti, o
     </div>
   )
 }
+
+// ───────────────────────── Kalem ekle / çıkar / değiştir (Faz 2b-2) ─────────────────────────
+
+type UrunSonuc = { id: number; ad: string; barkod: string | null; fiyat: number; subeStok: number; lotlar: Array<{ id: number; ad: string; adet: number }> }
+type KIslem = { tip: 'CIKAR' | 'DEGISTIR' | 'EKLE'; itemId?: string; eskiAd?: string; eskiTutar?: number; urun?: UrunSonuc; lotId: string; unitPrice: string; discount: string; taxRate: string }
+
+function UrunSec({ saleId, onSec }: { saleId: string; onSec: (u: UrunSonuc) => void }) {
+  const [q, setQ] = useState('')
+  const [sonuc, setSonuc] = useState<UrunSonuc[] | null>(null)
+  const [yuk, setYuk] = useState(false)
+  async function ara() {
+    if (q.trim().length < 2) return
+    setYuk(true)
+    try { const r = await adminApi.get(`/sales/${saleId}/mudahale/urun-ara`, { params: { q } }); setSonuc(r.data?.urunler ?? []) } catch { setSonuc([]) } finally { setYuk(false) }
+  }
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void ara() }} placeholder="Barkod / karekod / lot / model" style={S.input} autoFocus />
+        <button type="button" style={S.btn} disabled={yuk} onClick={() => void ara()}>{yuk ? '...' : 'Ara'}</button>
+      </div>
+      {sonuc && sonuc.length === 0 && <div style={{ fontSize: 11, color: '#92400e', marginTop: 4 }}>Ürün bulunamadı.</div>}
+      {sonuc?.map((u) => (
+        <button key={u.id} type="button" onClick={() => onSec(u)} style={{ ...S.btn, display: 'block', width: '100%', textAlign: 'left', borderRadius: 8, marginTop: 4, fontWeight: 600 }}>
+          {u.ad}<span style={{ color: '#6b7280', fontWeight: 400 }}> · şube stok {u.subeStok}{u.barkod ? ` · ${u.barkod}` : ''}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function KalemBolumu({ saleId, items, payments, branchId, eFaturaGitti, onDegisti }: {
+  saleId: string; items: FiyatKalem[]; payments: MudahalePayment[]; branchId: string | null; eFaturaGitti: boolean; onDegisti: (m: string) => void
+}) {
+  const [acik, setAcik] = useState(false)
+  const [islemler, setIslemler] = useState<KIslem[]>([])
+  const [bankalar, setBankalar] = useState<Bank[]>([])
+  const [farkOdeme, setFarkOdeme] = useState<Satir>({ tur: 'CASH', tutar: '0', tarih: gunTR(new Date().toISOString()), bankId: '', posDeviceId: '', taksit: '1' })
+  const [azaltId, setAzaltId] = useState('')
+  const [sebep, setSebep] = useState('')
+  const [plan, setPlan] = useState<Plan | null>(null)
+  const [planAnahtar, setPlanAnahtar] = useState('')
+  const [yuk, setYuk] = useState(false)
+  const [hata, setHata] = useState<string | null>(null)
+  useEffect(() => { setAcik(false) }, [saleId])
+
+  function ac() {
+    setIslemler([]); setAzaltId(''); setSebep(''); setPlan(null); setHata(null); setAcik(true)
+    if (!bankalar.length) adminApi.get('/sales/payment-banks', { params: { tumu: 1 } }).then((r) => setBankalar(Array.isArray(r.data?.data) ? r.data.data : [])).catch(() => {})
+  }
+  const guncelle = (i: number, d: Partial<KIslem>) => setIslemler((p) => p.map((x, j) => (j === i ? { ...x, ...d } : x)))
+  const kullanilan = new Set(islemler.map((x) => x.itemId).filter(Boolean))
+
+  const govdeIslem = islemler.map((x) => x.tip === 'CIKAR'
+    ? { tip: 'CIKAR' as const, itemId: x.itemId! }
+    : { tip: x.tip, ...(x.itemId ? { itemId: x.itemId } : {}), productId: x.urun?.id ?? 0, lotId: x.lotId ? Number(x.lotId) : null, unitPrice: sayi(x.unitPrice), discount: sayi(x.discount), taxRate: sayi(x.taxRate) })
+  const fark = Math.round(islemler.reduce((s, x) => s - (x.eskiTutar ?? 0) + (x.tip === 'CIKAR' ? 0 : sayi(x.unitPrice) - sayi(x.discount)), 0) * 100) / 100
+  const govde = {
+    islemler: govdeIslem,
+    farkEkle: fark > 0.005 ? { tur: farkOdeme.tur, tutar: fark, tarih: farkOdeme.tarih, bankId: farkOdeme.tur === 'CARD' || farkOdeme.tur === 'TRANSFER' ? farkOdeme.bankId || null : null, posDeviceId: farkOdeme.tur === 'CARD' ? farkOdeme.posDeviceId || null : null, taksit: farkOdeme.tur === 'CARD' ? Number(farkOdeme.taksit) || 1 : null } : null,
+    farkAzaltPaymentId: fark < -0.005 ? azaltId || null : null,
+  }
+  const anahtar = JSON.stringify(govde)
+  const eksikUrun = islemler.some((x) => x.tip !== 'CIKAR' && !x.urun)
+
+  async function onizle() {
+    if (!islemler.length) { setHata('En az bir işlem ekleyin.'); return }
+    if (eksikUrun) { setHata('Yeni ürünü seçin.'); return }
+    setYuk(true); setHata(null)
+    try { const r = await adminApi.post(`/sales/${saleId}/mudahale/kalem/onizle`, govde); setPlan(r.data); setPlanAnahtar(anahtar) }
+    catch (e) { setHata(hataMesaji(e, 'Önizleme alınamadı.')); setPlan(null) } finally { setYuk(false) }
+  }
+  async function uygula() {
+    if (sebep.trim().length < 5) { setHata('Düzeltme sebebini en az 5 karakter yazın.'); return }
+    setYuk(true); setHata(null)
+    try {
+      const r = await adminApi.post(`/sales/${saleId}/mudahale/kalem/uygula`, { ...govde, sebep: sebep.trim() })
+      setAcik(false); onDegisti(`Kalemler düzeltildi.${r.data?.odoo?.length ? ' Odoo: ' + r.data.odoo.join(', ') + '.' : ''}`)
+    } catch (e) { setHata(hataMesaji(e, 'Düzeltilemedi.')) } finally { setYuk(false) }
+  }
+  const onayHazir = !!plan && plan.engeller.length === 0 && planAnahtar === anahtar
+  const b = bankalar.find((x) => x.id === farkOdeme.bankId)
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div style={S.baslik}>Kalem Ekle / Çıkar / Değiştir (Odoo dahil)</div>
+      <div style={S.kutu}>
+        {eFaturaGitti ? (
+          <div style={{ fontSize: 11.5, color: '#92400e' }}>E-fatura gönderilmiş — kalem değişikliği için iptal + yeniden giriş (Faz 3).</div>
+        ) : !acik ? (
+          <button type="button" style={S.btn} onClick={ac}>Kalemleri düzenle</button>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 11, color: '#6b7280' }}>Mevcut kalemler:</div>
+            {items.map((it) => (
+              <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                <span style={{ flex: 1 }}>{it.name} · {tl(it.lineTotal)}</span>
+                {!kullanilan.has(it.id) && (
+                  <>
+                    <button type="button" style={S.btn} onClick={() => setIslemler((p) => [...p, { tip: 'DEGISTIR', itemId: it.id, eskiAd: it.name, eskiTutar: Number(it.lineTotal), lotId: '', unitPrice: String(Number(it.unitPrice)), discount: String(Number(it.discount)), taxRate: String(Number(it.taxRate ?? 20)) }])}>Değiştir</button>
+                    <button type="button" style={{ ...S.btn, color: '#991b1b' }} onClick={() => setIslemler((p) => [...p, { tip: 'CIKAR', itemId: it.id, eskiAd: it.name, eskiTutar: Number(it.lineTotal), lotId: '', unitPrice: '0', discount: '0', taxRate: '0' }])}>Çıkar</button>
+                  </>
+                )}
+              </div>
+            ))}
+            <button type="button" style={S.btn} onClick={() => setIslemler((p) => [...p, { tip: 'EKLE', lotId: '', unitPrice: '0', discount: '0', taxRate: '20' }])}>+ Yeni kalem ekle</button>
+
+            {islemler.map((x, i) => (
+              <div key={i} style={{ border: '1px dashed #d1d5db', borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
+                  <span>{x.tip === 'CIKAR' ? `ÇIKAR: ${x.eskiAd}` : x.tip === 'DEGISTIR' ? `DEĞİŞTİR: ${x.eskiAd} →` : 'EKLE:'}</span>
+                  <button type="button" style={{ ...S.btn, padding: '2px 8px' }} onClick={() => setIslemler((p) => p.filter((_, j) => j !== i))}>×</button>
+                </div>
+                {x.tip !== 'CIKAR' && (
+                  !x.urun ? (
+                    <UrunSec saleId={saleId} onSec={(u) => guncelle(i, { urun: u, lotId: u.lotlar.length === 1 ? String(u.lotlar[0].id) : '', ...(x.tip === 'EKLE' ? { unitPrice: String(u.fiyat) } : {}) })} />
+                  ) : (
+                    <>
+                      <div style={{ fontSize: 11.5 }}><b>{x.urun.ad}</b> <button type="button" style={{ ...S.btn, padding: '1px 6px' }} onClick={() => guncelle(i, { urun: undefined, lotId: '' })}>değiştir</button></div>
+                      <select value={x.lotId} onChange={(e) => guncelle(i, { lotId: e.target.value })} style={S.input}>
+                        <option value="">Lot: otomatik (şubedeki serbest lot)</option>
+                        {x.urun.lotlar.map((l) => <option key={l.id} value={String(l.id)}>{l.ad} ({l.adet})</option>)}
+                      </select>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 70px', gap: 6 }}>
+                        <div><div style={S.etiket}>Birim fiyat (KDV dahil)</div><input value={x.unitPrice} onChange={(e) => guncelle(i, { unitPrice: e.target.value })} style={S.input} /></div>
+                        <div><div style={S.etiket}>İndirim (₺)</div><input value={x.discount} onChange={(e) => guncelle(i, { discount: e.target.value })} style={S.input} /></div>
+                        <div><div style={S.etiket}>KDV %</div>
+                          <select value={x.taxRate} onChange={(e) => guncelle(i, { taxRate: e.target.value })} style={S.input}>{['0', '1', '10', '20'].map((o) => <option key={o} value={o}>{o}</option>)}</select>
+                        </div>
+                      </div>
+                    </>
+                  )
+                )}
+              </div>
+            ))}
+
+            {islemler.length > 0 && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: fark ? '#92400e' : '#166534' }}>
+                {fark > 0.005 ? `Toplam ${tl(fark)} artıyor — fark nasıl ödendi?` : fark < -0.005 ? `Toplam ${tl(-fark)} azalıyor — hangi ödemeden düşülsün?` : 'Toplam değişmiyor.'}
+              </div>
+            )}
+            {fark > 0.005 && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <div><div style={S.etiket}>Tür</div><select value={farkOdeme.tur} onChange={(e) => setFarkOdeme((p) => ({ ...p, tur: e.target.value }))} style={S.input}>{DUZELTILEBILIR.map((t) => <option key={t} value={t}>{TUR_AD[t]}</option>)}</select></div>
+                <div><div style={S.etiket}>Tarih</div><input type="date" value={farkOdeme.tarih} onChange={(e) => setFarkOdeme((p) => ({ ...p, tarih: e.target.value }))} style={S.input} /></div>
+                {(farkOdeme.tur === 'CARD' || farkOdeme.tur === 'TRANSFER') && (
+                  <div><div style={S.etiket}>Banka</div>
+                    <select value={farkOdeme.bankId} onChange={(e) => { const bk = bankalar.find((x) => x.id === e.target.value); const c = (bk?.posDevices ?? []).filter((d) => d.isActive); setFarkOdeme((p) => ({ ...p, bankId: e.target.value, posDeviceId: (c.find((d) => d.branchId === branchId) ?? c[0])?.id ?? '' })) }} style={S.input}>
+                      <option value="">Seçin</option>{bankalar.filter((x) => x.isActive).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                    </select>
+                  </div>
+                )}
+                {farkOdeme.tur === 'CARD' && (
+                  <>
+                    <div><div style={S.etiket}>POS cihazı</div><select value={farkOdeme.posDeviceId} onChange={(e) => setFarkOdeme((p) => ({ ...p, posDeviceId: e.target.value }))} style={S.input}><option value="">Seçin</option>{(b?.posDevices ?? []).filter((d) => d.isActive).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></div>
+                    <div><div style={S.etiket}>Taksit</div><input type="number" min={1} max={36} value={farkOdeme.taksit} onChange={(e) => setFarkOdeme((p) => ({ ...p, taksit: e.target.value }))} style={S.input} /></div>
+                  </>
+                )}
+              </div>
+            )}
+            {fark < -0.005 && (
+              <select value={azaltId} onChange={(e) => setAzaltId(e.target.value)} style={S.input}>
+                <option value="">Ödeme seçin</option>
+                {payments.filter((p) => DUZELTILEBILIR.includes(p.paymentType) && Number(p.grossAmount) + fark >= -0.005).map((p) => <option key={p.id} value={p.id}>{TUR_AD[p.paymentType]} {tl(p.grossAmount)} — {trYaz(p.createdAt)}</option>)}
+              </select>
+            )}
+            <input value={sebep} onChange={(e) => setSebep(e.target.value)} placeholder="Düzeltme sebebi (ör. müşteri çerçeveyi değiştirdi)" style={S.input} />
+            {hata && <div style={{ color: '#991b1b', fontSize: 11.5, fontWeight: 600 }}>{hata}</div>}
+            {plan && <PlanGoster plan={plan} />}
+            {plan && planAnahtar !== anahtar && <div style={{ fontSize: 11, color: '#92400e' }}>Form değişti — yeniden önizleyin.</div>}
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" onClick={() => setAcik(false)} style={{ ...S.btn, flex: 1 }}>Vazgeç</button>
+              <button type="button" disabled={yuk} onClick={() => void onizle()} style={{ ...S.btn, flex: 1 }}>{yuk ? '...' : 'Önizle'}</button>
+              <button type="button" disabled={!onayHazir || yuk} onClick={() => void uygula()} style={{ ...S.btnAna, opacity: onayHazir ? 1 : 0.4, cursor: onayHazir ? 'pointer' : 'not-allowed' }}>Onayla ve uygula</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

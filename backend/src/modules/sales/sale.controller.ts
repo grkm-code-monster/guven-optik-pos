@@ -765,6 +765,36 @@ const fiyatRota = mudahaleRota(MudahaleFiyatInput, (req, b, uygula) => {
 router.post('/:id/mudahale/fiyat/onizle', authorize(Role.ADMIN), fiyatRota);
 router.post('/:id/mudahale/fiyat/uygula', authorize(Role.ADMIN), fiyatRota);
 
+// Faz 2b-2 — kalem ekle / çıkar / değiştir
+router.get('/:id/mudahale/urun-ara', authorize(Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    return res.status(200).json(await mudahale.urunAra(req.params.id, String(req.query.q ?? '')));
+  } catch (err) {
+    if (handleSaleError(err, res)) return;
+    next(err);
+  }
+});
+const YeniKalem = { productId: z.number().int().positive(), lotId: z.number().int().positive().nullish(), unitPrice: z.number().min(0), discount: z.number().min(0), taxRate: z.number().min(0).max(100) };
+const MudahaleKalemInput = z.object({
+  islemler: z.array(z.discriminatedUnion('tip', [
+    z.object({ tip: z.literal('CIKAR'), itemId: z.string().min(1) }),
+    z.object({ tip: z.literal('DEGISTIR'), itemId: z.string().min(1), ...YeniKalem }),
+    z.object({ tip: z.literal('EKLE'), ...YeniKalem }),
+  ])).min(1).max(5),
+  farkEkle: z.object({
+    tur: z.nativeEnum(PaymentType), tutar: z.number().positive(), tarih: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    bankId: z.string().nullish(), posDeviceId: z.string().nullish(), taksit: z.number().int().min(1).max(36).nullish(),
+  }).nullish(),
+  farkAzaltPaymentId: z.string().nullish(),
+  sebep: z.string().trim().max(300).optional(),
+});
+const kalemRota = mudahaleRota(MudahaleKalemInput, (req, b, uygula) => {
+  const g = { islemler: b.islemler, farkEkle: b.farkEkle ?? null, farkAzaltPaymentId: b.farkAzaltPaymentId ?? null };
+  return uygula ? mudahale.kalemDuzeltUygula(req.params.id, g, b.sebep.trim(), req.user!.userId) : mudahale.kalemDuzeltPlan(req.params.id, g);
+});
+router.post('/:id/mudahale/kalem/onizle', authorize(Role.ADMIN), kalemRota);
+router.post('/:id/mudahale/kalem/uygula', authorize(Role.ADMIN), kalemRota);
+
 router.get('/:id/mudahale/gecmis', authorize(Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
   try {
     return res.status(200).json({ success: true, data: await mudahale.duzeltmeGecmisi(req.params.id) });
