@@ -777,6 +777,17 @@ export default function StokTeminStep({
                       {transferButonMetni(s.saleItemId)}
                     </button>
                   )}
+                  {/* 01.12.2026 — başka mağazadaki stok uygun olmayabilir (maliyet eksik, lot yetersiz, ürün aslında yok):
+                      transfer yerine tedarikçiden sipariş verilebilsin. Transfer yoldaysa / kısmen yapıldıysa gösterilmez. */}
+                  {s.stokDurum === 'BASKA_LOKASYON' && !s.siparisVerildi && !aktifSiparisKalemler.has(s.saleItemId)
+                    && !['islemde', 'kismi', 'gonderildi'].includes(transferDurumlari[s.saleItemId] ?? '') && (
+                    <button type="button"
+                      onClick={() => void siparisAc(s)}
+                      disabled={transferDurumlari[s.saleItemId] === 'bekliyor'}
+                      style={{ display: 'block', marginTop: 8, width: '100%', padding: '8px 16px', backgroundColor: transferDurumlari[s.saleItemId] === 'bekliyor' ? '#9ca3af' : '#92400e', border: 'none', borderRadius: 8, fontSize: 12, fontWeight: 700, color: 'white', cursor: transferDurumlari[s.saleItemId] === 'bekliyor' ? 'not-allowed' : 'pointer' }}>
+                      {transferDurumlari[s.saleItemId] === 'bekliyor' ? '⏳ Gönderiliyor...' : '🛒 Yine de Sipariş Ver'}
+                    </button>
+                  )}
                   {s.stokDurum === 'TRANSFER_YOLDA' && (
                     <span style={{ fontSize: 12, color: '#1d4ed8', fontWeight: 700 }}>
                       ⏳ Kabul bekleniyor
