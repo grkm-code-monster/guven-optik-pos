@@ -1288,21 +1288,38 @@ export async function urunAra(saleId: string, q: string) {
   };
 }
 
-/** Bitmiş teslimattan TEK ürünün iadesi (to_refund): verilen lotla şube stoğuna geri alınır. */
+/** Bitmiş teslimattan TEK ürünün iadesi (to_refund): verilen lotla şube stoğuna geri alınır.
+ *  01.12.2026: Aynı üründen siparişte birden fazla satır varsa (ör. sağ/sol aynı cam) iade sihirbazında
+ *  o ürünün birden fazla satırı çıkar — SADECE BİR satır (lotu tutan, yoksa ilki) 1 adet iade edilir.
+ *  Plan beklenmedikse oluşan iade taslağı İPTAL edilir (stok hareketi olmadan), sonra hata verilir. */
 async function teslimattanIade(pickingId: number, cid: number, productId: number, lotAd: string | null) {
   const kw = { context: { allowed_company_ids: [cid, ...ODOO_ALL_COMPANY_IDS.filter((c) => c !== cid)], company_id: cid, active_id: pickingId, active_ids: [pickingId], active_model: 'stock.picking' } };
   const wid = Number(await cagir('stock.return.picking', 'create', [{ picking_id: pickingId }], kw));
   const [w] = (await execute('stock.return.picking', 'read', [[wid], ['product_return_moves']], kw)) as any[];
-  const sat = (await execute('stock.return.picking.line', 'read', [w.product_return_moves, ['product_id']], kw)) as any[];
-  if (!sat.some((x) => x.product_id[0] === productId)) throw new Error(`iade sihirbazında ürün #${productId} yok`);
-  for (const x of sat) await cagir('stock.return.picking.line', 'write', [[x.id], { quantity: x.product_id[0] === productId ? 1 : 0, to_refund: true }], kw);
+  const sat = (await execute('stock.return.picking.line', 'read', [w.product_return_moves, ['product_id', 'move_id']], kw)) as any[];
+  const aday = sat.filter((x) => x.product_id[0] === productId);
+  if (!aday.length) throw new Error(`iade sihirbazında ürün #${productId} yok`);
+  let secilen = aday[0];
+  if (aday.length > 1 && lotAd) {
+    const mids = aday.map((x) => x.move_id?.[0]).filter(Boolean);
+    const ml = mids.length ? ((await execute('stock.move.line', 'search_read', [[['move_id', 'in', mids], ['lot_id', '!=', false]]], { fields: ['move_id', 'lot_id'], ...TUM })) as any[]) : [];
+    const lotMove = ml.find((l) => l.lot_id[1] === lotAd)?.move_id?.[0];
+    secilen = aday.find((x) => x.move_id?.[0] === lotMove) ?? aday[0];
+  }
+  for (const x of sat) await cagir('stock.return.picking.line', 'write', [[x.id], { quantity: x.id === secilen.id ? 1 : 0, to_refund: true }], kw);
   const r = (await cagir('stock.return.picking', 'create_returns', [[wid]], kw)) as any;
   const yeni = Number(r?.res_id);
   if (!yeni) throw new Error('iade teslimatı oluşmadı');
+  const iptal = async (neden: string) => {
+    let not = 'iade taslağı İPTAL edildi';
+    try { await cagir('stock.picking', 'action_cancel', [[yeni]], kw); } catch { not = `iade #${yeni} taslak kaldı — elle iptal edin`; }
+    return new Error(`${neden} (${not})`);
+  };
   const lotlar = lotAd ? [{ productId, lotNo: lotAd, qty: 1 }] : [];
   const on = await zorlaTeslimEt(yeni, cid, lotlar, false);
   const st = on.plan.flatMap((k) => k.satirlar);
-  if (lotAd && (st.length !== 1 || st[0].kaynak !== 'POS' || st[0].lotAdi !== lotAd)) throw new Error(`iade teslimatında lot planı beklenmedik (iade #${yeni} taslak bırakıldı)`);
+  if (st.length !== 1 || st[0].qty !== 1) throw await iptal(`iade teslimatında ${st.length} satır / ${st.reduce((a, k) => a + k.qty, 0)} adet çıktı, 1 bekleniyordu`);
+  if (lotAd && (st[0].kaynak !== 'POS' || st[0].lotAdi !== lotAd)) throw await iptal(`iade teslimatında lot ${lotAd} bulunamadı (plan: ${st[0].lotAdi} ${st[0].kaynak})`);
   await zorlaTeslimEt(yeni, cid, lotlar, true);
   const [p] = (await execute('stock.picking', 'read', [[yeni], ['name', 'state']], TUM)) as any[];
   if (p?.state !== 'done') throw new Error(`iade teslimatı tamamlanmadı (${p?.name} ${p?.state})`);
