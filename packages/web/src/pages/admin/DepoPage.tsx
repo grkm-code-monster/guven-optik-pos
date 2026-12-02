@@ -497,38 +497,63 @@ function LotTransferTab() {
 
 
 // ── SAYIM SEKMESİ ─────────────────────────────────────────────
+// 02.12.2026 — /admin/stock artık ürün bazında gruplu veri döndürüyor (productId, locations[]).
+// Sekme eski ham quant biçimini okuduğu için ürün ID 0, stok 0 görünüyor ve kayıt hata veriyordu.
+// Artık her lot/seri satırı ayrı listelenir; boş bırakılan "Sayılan" kutusu stoğu SIFIRLAMAZ.
 type SayimSatir = {
   quantId: number
   productId: number
   productName: string
+  detay: string
+  barkod: string
+  lotNo: string
   systemQty: number
   countedQty: string
 }
 
 function SayimTab() {
   const [lokasyon, setLokasyon] = useState('GVN1')
+  const [yuklenenLok, setYuklenenLok] = useState<string | null>(null)
   const [rows, setRows] = useState<SayimSatir[]>([])
+  const [filtre, setFiltre] = useState('')
+  const [sadeceFark, setSadeceFark] = useState(false)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
+  const [uyari, setUyari] = useState<string | null>(null)
 
-  async function loadStok() {
+  async function loadStok(lok: string = lokasyon) {
+    const locId = LOKASYONLAR.find(l => l.id === lok)?.odooId
+    if (!locId) { setError('Lokasyon bulunamadı'); return }
     setLoading(true)
     setError(null)
-    setSuccessMsg(null)
+    setUyari(null)
     try {
-      const res = await adminApi.get(`/admin/stock?locationId=${
-        { GVN1: 53, GVN3: 54, GVN4: 55, GVN6: 56, GVN8: 57, GVN9: 58, GVN2: 59, GVN10: 60, ANADEPO: 61, GVN5: 62, GVN7: 64, ETICARET: 65, GVNP: 66, GUVENP2: 67 }[lokasyon] ?? 53
-      }`)
-      const data = res.data?.data ?? []
-      setRows(data.map((q: any) => ({
-        quantId: Number(q.id) || 0,
-        productId: Array.isArray(q.product_id) ? q.product_id[0] : 0,
-        productName: Array.isArray(q.product_id) ? q.product_id[1] : '—',
-        systemQty: Number(q.quantity) || 0,
-        countedQty: String(Number(q.quantity) || 0),
-      })))
+      const res = await adminApi.get('/admin/stock', { params: { locationId: locId } })
+      const data: any[] = res.data?.data ?? []
+      const out: SayimSatir[] = []
+      for (const g of data) {
+        const detay = [g.model, g.renk, g.nitelik].filter(Boolean).join(' / ')
+        for (const l of (g.locations ?? []) as any[]) {
+          if (Number(l.locationId) !== locId) continue
+          const q = Number(l.quantity) || 0
+          out.push({
+            quantId: Number(l.quantId) || 0,
+            productId: Number(g.productId) || 0,
+            productName: String(g.productName ?? '—'),
+            detay,
+            barkod: g.barkod ? String(g.barkod) : '',
+            lotNo: l.lotNo ? String(l.lotNo) : '',
+            systemQty: q,
+            countedQty: String(q),
+          })
+        }
+      }
+      out.sort((x, y) => x.productName.localeCompare(y.productName, 'tr') || x.lotNo.localeCompare(y.lotNo, 'tr'))
+      setRows(out)
+      setYuklenenLok(lok)
+      if (res.data?.truncated) setUyari('⚠ Liste 3000 stok satırında kesildi; bu lokasyonun tamamı gelmemiş olabilir.')
     } catch (e: any) {
       setError(e?.response?.data?.error ?? 'Stok yüklenemedi')
     } finally {
@@ -536,46 +561,62 @@ function SayimTab() {
     }
   }
 
+  const sayiGecerli = (v: string) => v.trim() !== '' && Number.isInteger(Number(v)) && Number(v) >= 0
+  const farkVar = (r: SayimSatir) => sayiGecerli(r.countedQty) && Number(r.countedQty) !== r.systemQty
+
+  const gorunen = useMemo(() => {
+    const f = filtre.trim()
+    return rows
+      .map((r, i) => ({ r, i }))
+      .filter(({ r }) => (!sadeceFark || farkVar(r)) &&
+        (!f || trIncludes(`${r.productName} ${r.detay} ${r.barkod} ${r.lotNo}`, f)))
+  }, [rows, filtre, sadeceFark])
+
+  const farkSayisi = rows.filter(farkVar).length
+  const gecersizSayisi = rows.filter(r => !sayiGecerli(r.countedQty)).length
+
   async function saveSayim() {
-    setSaving(true)
+    if (!yuklenenLok) return
     setError(null)
     setSuccessMsg(null)
+    if (gecersizSayisi > 0) {
+      setError(`${gecersizSayisi} satırda "Sayılan" boş ya da geçersiz. Boş satırlar gönderilmez; lütfen 0 veya sayıyı yazın.`)
+      return
+    }
+    const farklar = rows.filter(farkVar)
+    if (farklar.length === 0) {
+      setSuccessMsg('Fark bulunamadı, sayım sisteme uygun.')
+      return
+    }
+    if (!window.confirm(`${yuklenenLok} için ${farklar.length} satırda fark var. Odoo stoğu sayılan miktarlara göre güncellenecek. Devam edilsin mi?`)) return
+
+    setSaving(true)
+    const basarisiz: string[] = []
+    let basarili = 0
     try {
-      const farklar = rows.filter(r => Number(r.countedQty) !== r.systemQty)
-      if (farklar.length === 0) {
-        alert('Fark bulunamadı, sayım sisteme uygun.')
-        return
-      }
-
-      const basarisiz: string[] = []
-      let basarili = 0
-
       for (const f of farklar) {
         try {
           await adminApi.post('/admin/stock-adjustment', {
             productId: f.productId,
-            locationCode: lokasyon,
+            locationCode: yuklenenLok,
             qty: Number(f.countedQty),
             quantId: f.quantId || undefined,
           })
           basarili += 1
         } catch (e: any) {
           const msg = e?.response?.data?.error ?? e?.message ?? 'Bilinmeyen hata'
-          basarisiz.push(`${f.productName}: ${msg}`)
+          basarisiz.push(`${f.productName}${f.lotNo ? ` (lot ${f.lotNo})` : ''}: ${msg}`)
         }
       }
-
-      if (basarili === farklar.length) {
-        setSuccessMsg(`✓ Sayım kaydedildi, ${basarili} ürün güncellendi`)
-        await loadStok()
+      if (basarisiz.length === 0) {
+        setSuccessMsg(`✓ Sayım kaydedildi, ${basarili} satır güncellendi`)
       } else if (basarili === 0) {
-        setError(`✗ Sayım kaydedilemedi, tekrar deneyin: ${basarisiz.join('; ')}`)
+        setError(`✗ Sayım kaydedilemedi: ${basarisiz.join('; ')}`)
       } else {
-        setError(`⚠ ${farklar.length} üründen ${basarisiz.length}'si güncellenemedi: ${basarisiz.join('; ')}`)
-        await loadStok()
+        setError(`⚠ ${farklar.length} satırdan ${basarisiz.length} tanesi güncellenemedi: ${basarisiz.join('; ')}`)
+        setSuccessMsg(`✓ ${basarili} satır güncellendi`)
       }
-    } catch (e: any) {
-      setError(e?.response?.data?.error ?? 'Sayım kaydedilemedi')
+      await loadStok(yuklenenLok)
     } finally {
       setSaving(false)
     }
@@ -586,47 +627,74 @@ function SayimTab() {
       <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
           <label style={{ fontSize: 12, color: '#6b7280', display: 'block', marginBottom: 4 }}>Lokasyon</label>
-          <select value={lokasyon} onChange={e => setLokasyon(e.target.value)} style={inp}>
+          <select value={lokasyon} onChange={e => { setLokasyon(e.target.value); setRows([]); setYuklenenLok(null); setSuccessMsg(null); setError(null) }} style={inp}>
             {LOKASYONLAR.map(l => <option key={l.id} value={l.id}>{l.id} ({l.sirket})</option>)}
           </select>
         </div>
-        <button type="button" onClick={loadStok} disabled={loading} style={btnPrimary}>
+        <button type="button" onClick={() => loadStok()} disabled={loading || saving} style={btnPrimary}>
           {loading ? 'Yükleniyor...' : 'Stoku Yükle'}
         </button>
       </div>
 
       {error && <p style={{ color: '#ef4444', fontSize: 13 }}>{error}</p>}
       {successMsg && <p style={{ color: '#166534', fontSize: 13, fontWeight: 700 }}>{successMsg}</p>}
+      {uyari && <p style={{ color: '#b45309', fontSize: 13 }}>{uyari}</p>}
 
       {rows.length > 0 && (
         <>
-          <div style={{ overflowX: 'auto', border: '1px solid #e5e7eb', borderRadius: 12, marginBottom: 16 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 500 }}>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+            <input
+              value={filtre}
+              onChange={e => setFiltre(e.target.value)}
+              placeholder="Ara: ürün, model, barkod, lot…"
+              style={{ ...inp, minWidth: 260 }}
+            />
+            <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={sadeceFark} onChange={e => setSadeceFark(e.target.checked)} />
+              Sadece farklılar
+            </label>
+            <span style={{ fontSize: 13, color: '#6b7280' }}>
+              {yuklenenLok} · {rows.length} satır · fark: <b>{farkSayisi}</b>
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto', border: '1px solid #e5e7eb', borderRadius: 12, marginBottom: 16, maxHeight: '60vh', overflowY: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
               <thead>
                 <tr>
                   <th style={th}>Ürün</th>
+                  <th style={th}>Barkod / Lot</th>
                   <th style={th}>Sistem Stok</th>
                   <th style={th}>Sayılan</th>
                   <th style={th}>Fark</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r, i) => {
-                  const fark = Number(r.countedQty) - r.systemQty
+                {gorunen.map(({ r, i }) => {
+                  const gecerli = sayiGecerli(r.countedQty)
+                  const fark = gecerli ? Number(r.countedQty) - r.systemQty : 0
                   return (
                     <tr key={r.quantId || `${r.productId}-${i}`}>
-                      <td style={td}>{r.productName}</td>
+                      <td style={td}>
+                        <div>{r.productName}</div>
+                        {r.detay && <div style={{ fontSize: 11, color: '#6b7280' }}>{r.detay}</div>}
+                      </td>
+                      <td style={{ ...td, fontSize: 12 }}>
+                        {r.barkod || '—'}
+                        {r.lotNo && <div style={{ fontSize: 11, color: '#6b7280' }}>Lot: {r.lotNo}</div>}
+                      </td>
                       <td style={td}>{r.systemQty}</td>
                       <td style={td}>
                         <input
                           type="number"
+                          min={0}
+                          step={1}
                           value={r.countedQty}
-                          onChange={e => setRows(prev => prev.map((x, j) => j === i ? { ...x, countedQty: e.target.value } : x))}
-                          style={{ width: 80, padding: '4px 8px', border: '1px solid #e5e7eb', borderRadius: 6, fontSize: 13 }}
+                          onChange={e => { const v = e.target.value; setRows(prev => prev.map((x, j) => j === i ? { ...x, countedQty: v } : x)) }}
+                          style={{ width: 80, padding: '4px 8px', border: `1px solid ${gecerli ? '#e5e7eb' : '#ef4444'}`, borderRadius: 6, fontSize: 13 }}
                         />
                       </td>
                       <td style={{ ...td, color: fark > 0 ? '#166534' : fark < 0 ? '#991b1b' : '#6b7280', fontWeight: fark !== 0 ? 800 : 400 }}>
-                        {fark > 0 ? `+${fark}` : fark}
+                        {gecerli ? (fark > 0 ? `+${fark}` : fark) : '?'}
                       </td>
                     </tr>
                   )
@@ -634,14 +702,16 @@ function SayimTab() {
               </tbody>
             </table>
           </div>
-          <button type="button" onClick={saveSayim} disabled={saving} style={btnPrimary}>
-            {saving ? 'Kaydediliyor...' : 'Sayımı Kaydet & Odoo\'ya Gönder'}
+          <button type="button" onClick={saveSayim} disabled={saving || loading} style={btnPrimary}>
+            {saving ? 'Kaydediliyor...' : `Sayımı Kaydet & Odoo'ya Gönder (${farkSayisi} fark)`}
           </button>
         </>
       )}
 
       {rows.length === 0 && !loading && (
-        <p style={{ color: '#9ca3af' }}>Sayım yapmak için lokasyon seçip "Stoku Yükle"ye basın.</p>
+        <p style={{ color: '#9ca3af' }}>
+          {yuklenenLok ? `${yuklenenLok} lokasyonunda stok bulunamadı.` : 'Sayım yapmak için lokasyon seçip "Stoku Yükle"ye basın.'}
+        </p>
       )}
     </div>
   )
