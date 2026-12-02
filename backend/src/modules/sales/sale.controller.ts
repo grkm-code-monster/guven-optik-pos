@@ -779,7 +779,7 @@ const MudahaleKalemInput = z.object({
   islemler: z.array(z.discriminatedUnion('tip', [
     z.object({ tip: z.literal('CIKAR'), itemId: z.string().min(1) }),
     z.object({ tip: z.literal('DEGISTIR'), itemId: z.string().min(1), ...YeniKalem }),
-    z.object({ tip: z.literal('EKLE'), ...YeniKalem }),
+    z.object({ tip: z.literal('EKLE'), ...YeniKalem, qty: z.number().int().min(1).max(10).optional() }),
   ])).min(1).max(5),
   farkEkle: z.object({
     tur: z.nativeEnum(PaymentType), tutar: z.number().positive(), tarih: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

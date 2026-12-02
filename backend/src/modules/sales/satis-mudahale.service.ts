@@ -1251,7 +1251,7 @@ export async function fiyatDuzeltUygula(saleId: string, g: FiyatGirdi, sebep: st
 export type KalemIslem =
   | { tip: 'CIKAR'; itemId: string }
   | { tip: 'DEGISTIR'; itemId: string; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number }
-  | { tip: 'EKLE'; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number };
+  | { tip: 'EKLE'; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number; qty?: number };
 export type KalemGirdi = { islemler: KalemIslem[]; farkEkle?: YeniOdemeGirdi | null; farkAzaltPaymentId?: string | null };
 
 const posAd = (dn: string) => { const m = String(dn).match(/^(.*?)\s*\((.*)\)\s*$/); return m ? [m[1].trim(), ...m[2].split(',').map((x) => x.trim())].join(' / ') : String(dn); };
@@ -1292,7 +1292,7 @@ export async function urunAra(saleId: string, q: string) {
  *  01.12.2026: Aynı üründen siparişte birden fazla satır varsa (ör. sağ/sol aynı cam) iade sihirbazında
  *  o ürünün birden fazla satırı çıkar — SADECE BİR satır (lotu tutan, yoksa ilki) 1 adet iade edilir.
  *  Plan beklenmedikse oluşan iade taslağı İPTAL edilir (stok hareketi olmadan), sonra hata verilir. */
-async function teslimattanIade(pickingId: number, cid: number, productId: number, lotAd: string | null) {
+async function teslimattanIade(pickingId: number, cid: number, productId: number, lotAd: string | null, adet = 1) {
   const kw = { context: { allowed_company_ids: [cid, ...ODOO_ALL_COMPANY_IDS.filter((c) => c !== cid)], company_id: cid, active_id: pickingId, active_ids: [pickingId], active_model: 'stock.picking' } };
   const wid = Number(await cagir('stock.return.picking', 'create', [{ picking_id: pickingId }], kw));
   const [w] = (await execute('stock.return.picking', 'read', [[wid], ['product_return_moves']], kw)) as any[];
@@ -1306,7 +1306,7 @@ async function teslimattanIade(pickingId: number, cid: number, productId: number
     const lotMove = ml.find((l) => l.lot_id[1] === lotAd)?.move_id?.[0];
     secilen = aday.find((x) => x.move_id?.[0] === lotMove) ?? aday[0];
   }
-  for (const x of sat) await cagir('stock.return.picking.line', 'write', [[x.id], { quantity: x.id === secilen.id ? 1 : 0, to_refund: true }], kw);
+  for (const x of sat) await cagir('stock.return.picking.line', 'write', [[x.id], { quantity: x.id === secilen.id ? adet : 0, to_refund: true }], kw);
   const r = (await cagir('stock.return.picking', 'create_returns', [[wid]], kw)) as any;
   const yeni = Number(r?.res_id);
   if (!yeni) throw new Error('iade teslimatı oluşmadı');
@@ -1315,11 +1315,12 @@ async function teslimattanIade(pickingId: number, cid: number, productId: number
     try { await cagir('stock.picking', 'action_cancel', [[yeni]], kw); } catch { not = `iade #${yeni} taslak kaldı — elle iptal edin`; }
     return new Error(`${neden} (${not})`);
   };
-  const lotlar = lotAd ? [{ productId, lotNo: lotAd, qty: 1 }] : [];
+  const lotlar = lotAd ? [{ productId, lotNo: lotAd, qty: adet }] : [];
   const on = await zorlaTeslimEt(yeni, cid, lotlar, false);
   const st = on.plan.flatMap((k) => k.satirlar);
-  if (st.length !== 1 || st[0].qty !== 1) throw await iptal(`iade teslimatında ${st.length} satır / ${st.reduce((a, k) => a + k.qty, 0)} adet çıktı, 1 bekleniyordu`);
-  if (lotAd && (st[0].kaynak !== 'POS' || st[0].lotAdi !== lotAd)) throw await iptal(`iade teslimatında lot ${lotAd} bulunamadı (plan: ${st[0].lotAdi} ${st[0].kaynak})`);
+  const top = st.reduce((a, k) => a + k.qty, 0);
+  if (!st.length || Math.abs(top - adet) > 0.001) throw await iptal(`iade teslimatında ${st.length} satır / ${top} adet çıktı, ${adet} bekleniyordu`);
+  if (lotAd && st.some((x) => x.kaynak !== 'POS' || x.lotAdi !== lotAd)) throw await iptal(`iade teslimatında lot ${lotAd} bulunamadı (plan: ${st.map((x) => `${x.lotAdi} ${x.kaynak}`).join(', ')})`);
   await zorlaTeslimEt(yeni, cid, lotlar, true);
   const [p] = (await execute('stock.picking', 'read', [[yeni], ['name', 'state']], TUM)) as any[];
   if (p?.state !== 'done') throw new Error(`iade teslimatı tamamlanmadı (${p?.name} ${p?.state})`);
@@ -1347,8 +1348,8 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
   if (acikTeslimat) engeller.push(`Odoo siparişinde bitmemiş ${acikTeslimat} teslimat var — önce o tamamlanmalı.`);
   if (!branch?.odooLocationId) engeller.push('Şubenin Odoo stok yeri tanımlı değil.');
 
-  type Eski = { item: (typeof items)[number]; ad: string; soLine: any | null; fs: any | null; ml: SatisMl | null; productId: number | null };
-  type Yeni = { productId: number; ad: string; posAd: string; categId: number | null; lotId: number | null; lotAd: string | null; unitPrice: number; discount: number; taxRate: number; lineTotal: number; taxAmount: number; taxId: number | null; priceUnit: number; discountPct: number };
+  type Eski = { item: (typeof items)[number]; ad: string; soLine: any | null; fs: any | null; mls: SatisMl[]; productId: number | null };
+  type Yeni = { qty: number; productId: number; ad: string; posAd: string; categId: number | null; lotId: number | null; lotAd: string | null; unitPrice: number; discount: number; taxRate: number; lineTotal: number; taxAmount: number; taxId: number | null; priceUnit: number; discountPct: number };
   const kullanilanSo = new Set<number>(); const kullanilanMl = new Set<number>();
   const adimlar: Array<{ tip: KalemIslem['tip']; eski?: Eski; yeni?: Yeni }> = [];
   let fark = 0;
@@ -1360,8 +1361,8 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
       if (!it) throw mudahaleHatasi(`${no}kalem bu satışta yok.`);
       const ad = it.odooProductName ?? it.product?.name ?? 'Ürün';
       const pid = it.odooProductId ? parseInt(it.odooProductId, 10) : null;
-      if (it.qty !== 1) engeller.push(`${no}${ad} ${it.qty} adet — bu ekran 1 adetlik kalemleri değiştirir.`);
-      let soLine: any = null; let fs: any = null; let ml: SatisMl | null = null;
+      if (!(it.qty >= 1 && it.qty <= 10)) engeller.push(`${no}${ad} ${it.qty} adet — bu ekran 1–10 adetlik kalemleri değiştirir.`);
+      let soLine: any = null; let fs: any = null; const mlsSec: SatisMl[] = [];
       if (pid && odoo.so) {
         soLine = soSatir.filter((l) => !l.display_type && l.product_id?.[0] === pid && !kullanilanSo.has(l.id) && l.product_uom_qty === it.qty)
           .sort((a, b) => Math.abs(a.price_total - Number(it.lineTotal)) - Math.abs(b.price_total - Number(it.lineTotal)))[0] ?? null;
@@ -1369,13 +1370,15 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
         else {
           kullanilanSo.add(soLine.id);
           if (odoo.fatura) { fs = faturaSatir.find((f) => f.sale_line_ids?.includes(soLine.id)) ?? null; if (!fs) engeller.push(`${no}${ad}: faturada satırı yok.`); }
-          const aday = mls.filter((m) => m.productId === pid && !kullanilanMl.has(m.id));
-          ml = aday.find((m) => m.lotAdi === it.lotNo || (it.lotNo && m.utsKodu === it.lotNo)) ?? aday[0] ?? null;
-          if (soLine.qty_delivered > 0 && !ml) engeller.push(`${no}${ad}: teslim edilmiş görünüyor ama teslimat satırı bulunamadı.`);
-          if (ml) kullanilanMl.add(ml.id);
+          // 02.12.2026 — çok adetli kalem: kalemin lotunu tutan satır(lar) önce, toplam adet kalem adedine ulaşana kadar
+          const aday = mls.filter((m) => m.productId === pid && !kullanilanMl.has(m.id))
+            .sort((a, b) => Number(b.lotAdi === it.lotNo || (!!it.lotNo && b.utsKodu === it.lotNo)) - Number(a.lotAdi === it.lotNo || (!!it.lotNo && a.utsKodu === it.lotNo)));
+          let kalan = soLine.qty_delivered > 0 ? Math.min(it.qty, soLine.qty_delivered) : 0;
+          for (const m of aday) { if (kalan <= 0.001) break; if (m.qty > kalan + 0.001) continue; mlsSec.push(m); kullanilanMl.add(m.id); kalan -= m.qty; }
+          if (soLine.qty_delivered > 0 && (kalan > 0.001 || !mlsSec.length)) engeller.push(`${no}${ad}: teslim edilen ${soLine.qty_delivered} adedin teslimat satırları eşleşmedi.`);
         }
       } else if (!pid) uyarilar.push(`${no}${ad}: Odoo ürünü olmayan kalem — sadece POS'ta değişir.`);
-      eski = { item: it, ad, soLine, fs, ml, productId: pid };
+      eski = { item: it, ad, soLine, fs, mls: mlsSec, productId: pid };
       fark -= Number(it.lineTotal);
       if (it.status === 'IN_LAB' || it.status === 'ORDERED') uyarilar.push(`${no}${ad} kalemi "${it.status === 'IN_LAB' ? 'atölyede' : 'siparişte'}" — bağlı cam/atölye kaydı varsa elle kontrol edin.`);
     }
@@ -1383,7 +1386,10 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
       const [p] = (await execute('product.product', 'read', [[is.productId], ['display_name', 'active', 'categ_id', 'tracking', 'company_id']], TUM)) as any[];
       if (!p?.active) { engeller.push(`${no}seçilen ürün bulunamadı ya da arşivde.`); continue; }
       const up = yuvarla(Number(is.unitPrice)); const dc = yuvarla(Number(is.discount)); const tr = Number(is.taxRate);
-      if (!(up >= 0) || !(dc >= 0) || dc > up + 0.005) engeller.push(`${no}fiyat/indirim geçersiz.`);
+      // DEĞİŞTİR: adet eski kalemle aynı kalır; EKLE: girilen adet (varsayılan 1)
+      const yq = is.tip === 'DEGISTIR' ? (eski?.item.qty ?? 1) : Math.round(Number(is.qty ?? 1));
+      if (!(yq >= 1 && yq <= 10)) engeller.push(`${no}adet 1–10 olmalı.`);
+      if (!(up >= 0) || !(dc >= 0) || dc > up * yq + 0.005) engeller.push(`${no}fiyat/indirim geçersiz.`);
       if (![0, 1, 10, 20].includes(tr)) engeller.push(`${no}KDV %0, %1, %10 ya da %20 olmalı.`);
       let lotAd: string | null = null;
       if (is.lotId) {
@@ -1392,12 +1398,13 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
         else lotAd = l.name;
       }
       const stok = branch?.odooLocationId ? ((await execute('stock.quant', 'search_read', [[['product_id', '=', is.productId], ['location_id', '=', branch.odooLocationId], ...(is.lotId ? [['lot_id', '=', is.lotId]] : [])]], { fields: ['quantity'], ...TUM })) as any[]).reduce((s, x) => s + Number(x.quantity), 0) : 0;
-      if (stok < 1) uyarilar.push(`${no}${p.display_name}${lotAd ? ` (lot ${lotAd})` : ''} şubede stokta görünmüyor — teslimatta eksiye düşer.`);
+      if (stok < yq) uyarilar.push(`${no}${p.display_name}${lotAd ? ` (lot ${lotAd})` : ''} şubede ${yq} adet stok görünmüyor (${stok}) — teslimatta eksiye düşer.`);
+      if (yq > 1 && p.tracking === 'serial' && lotAd) uyarilar.push(`${no}seri takipli üründe ${yq} adet için tek lot seçildi — Odoo kalanı şubedeki serbest serilerden düşer.`);
       if (p.tracking !== 'none' && !lotAd) uyarilar.push(`${no}lot seçilmedi — Odoo şubedeki serbest bir lotu düşer.`);
-      const { taxAmount, lineTotal } = calcInclusiveLineAmounts({ unitPrice: up, qty: 1, discount: dc, taxRate: tr });
+      const { taxAmount, lineTotal } = calcInclusiveLineAmounts({ unitPrice: up, qty: yq, discount: dc, taxRate: tr });
       const t = await resolvePosLineTax({ companyId: soCid, taxRate: tr, unitPriceInclusive: up });
-      yeni = { productId: is.productId, ad: p.display_name, posAd: posAd(p.display_name), categId: p.categ_id ? p.categ_id[0] : null, lotId: is.lotId ?? null, lotAd, unitPrice: up, discount: dc, taxRate: tr,
-        lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)), taxId: t.taxId, priceUnit: t.priceUnit, discountPct: up > 0 ? Math.min(100, (dc / up) * 100) : 0 };
+      yeni = { qty: yq, productId: is.productId, ad: p.display_name, posAd: posAd(p.display_name), categId: p.categ_id ? p.categ_id[0] : null, lotId: is.lotId ?? null, lotAd, unitPrice: up, discount: dc, taxRate: tr,
+        lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)), taxId: t.taxId, priceUnit: t.priceUnit, discountPct: up > 0 ? Math.min(100, (dc / (up * yq)) * 100) : 0 };
       fark += yeni.lineTotal;
     }
     adimlar.push({ tip: is.tip, eski, yeni });
@@ -1407,9 +1414,11 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
 
   satirlar.push(`Satış ${sale.referansNo ?? sale.id} — ${sale.customer.name}`);
   for (const a of adimlar) {
-    if (a.tip === 'CIKAR') satirlar.push(`ÇIKAR: ${a.eski!.ad} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.ml ? ` — lot ${a.eski!.ml.lotAdi} iade alınır, ${a.eski!.ml.locationAdi} stoğuna döner` : ''}`);
-    if (a.tip === 'DEGISTIR') satirlar.push(`DEĞİŞTİR: ${a.eski!.ad} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.ml ? ` [lot ${a.eski!.ml.lotAdi} iade]` : ''} → ${a.yeni!.posAd} (${tl(a.yeni!.lineTotal)})${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd} teslim]` : ''}`);
-    if (a.tip === 'EKLE') satirlar.push(`EKLE: ${a.yeni!.posAd} — fiyat ${tl(a.yeni!.unitPrice)}, indirim ${tl(a.yeni!.discount)}, KDV %${a.yeni!.taxRate} → ${tl(a.yeni!.lineTotal)}${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd}]` : ''}`);
+    const iadeYaz = (e: Eski) => e.mls.map((m) => `${m.lotAdi}${m.qty !== 1 ? ` ×${m.qty}` : ''}`).join(', ');
+    const adetYaz = (q: number) => (q !== 1 ? ` ×${q} adet` : '');
+    if (a.tip === 'CIKAR') satirlar.push(`ÇIKAR: ${a.eski!.ad}${adetYaz(a.eski!.item.qty)} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.mls.length ? ` — lot ${iadeYaz(a.eski!)} iade alınır, ${a.eski!.mls[0].locationAdi} stoğuna döner` : ''}`);
+    if (a.tip === 'DEGISTIR') satirlar.push(`DEĞİŞTİR: ${a.eski!.ad}${adetYaz(a.eski!.item.qty)} (${tl(Number(a.eski!.item.lineTotal))})${a.eski!.mls.length ? ` [lot ${iadeYaz(a.eski!)} iade]` : ''} → ${a.yeni!.posAd}${adetYaz(a.yeni!.qty)} (${tl(a.yeni!.lineTotal)})${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd} teslim]` : ''}`);
+    if (a.tip === 'EKLE') satirlar.push(`EKLE: ${a.yeni!.posAd}${adetYaz(a.yeni!.qty)} — birim ${tl(a.yeni!.unitPrice)}, indirim ${tl(a.yeni!.discount)}, KDV %${a.yeni!.taxRate} → ${tl(a.yeni!.lineTotal)}${a.yeni!.lotAd ? ` [lot ${a.yeni!.lotAd}]` : ''}`);
   }
   satirlar.push(`Satış toplamı: ${tl(eskiToplam)} → ${tl(yuvarla(eskiToplam + fark))}${fark ? ` (${fark > 0 ? '+' : ''}${tl(fark)})` : ''}`);
 
@@ -1483,10 +1492,10 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
       if (kilitAcildi) yapilan.push('sipariş kilidi açıldı');
       // 1) iadeler
       for (const a of adimlar) {
-        if (!a.eski?.ml) continue;
-        const pk = a.eski.ml;
-        const ad = await teslimattanIade(pk.pickingId, pk.companyId, pk.productId, pk.lotId ? pk.lotAdi : null);
-        yapilan.push(`${a.eski.ad} iade alındı (${ad})`);
+        for (const pk of a.eski?.mls ?? []) {
+          const ad = await teslimattanIade(pk.pickingId, pk.companyId, pk.productId, pk.lotId ? pk.lotAdi : null, pk.qty);
+          yapilan.push(`${a.eski!.ad}${pk.qty !== 1 ? ` ×${pk.qty}` : ''} iade alındı (${ad})`);
+        }
       }
       // 2) eski satırlar 0
       for (const a of adimlar) if (a.eski?.soLine) { await cagir('sale.order.line', 'write', [[a.eski.soLine.id], { product_uom_qty: 0 }], sirketCtx(soCid)); }
@@ -1494,7 +1503,7 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
       for (const [i, a] of adimlar.entries()) {
         if (!a.yeni) continue;
         const y = a.yeni;
-        const id = Number(await cagir('sale.order.line', 'create', [{ order_id: odoo.so.id, product_id: y.productId, product_uom_qty: 1, price_unit: y.priceUnit, discount: y.discountPct, ...(y.taxId ? { tax_id: [[6, 0, [y.taxId]]] } : {}) }], sirketCtx(soCid)));
+        const id = Number(await cagir('sale.order.line', 'create', [{ order_id: odoo.so.id, product_id: y.productId, product_uom_qty: y.qty, price_unit: y.priceUnit, discount: y.discountPct, ...(y.taxId ? { tax_id: [[6, 0, [y.taxId]]] } : {}) }], sirketCtx(soCid)));
         yeniSoSatir.set(i, id);
       }
       if (yeniSoSatir.size) yapilan.push(`${yeniSoSatir.size} yeni sipariş satırı`);
@@ -1504,12 +1513,12 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
         const mv = acik.length ? ((await execute('stock.move', 'read', [acik.flatMap((x) => x.move_ids), ['product_id']], TUM)) as any[]) : [];
         const bekl = adimlar.filter((a) => a.yeni).map((a) => a.yeni!.productId).sort().join(',');
         if (mv.map((m) => m.product_id[0]).sort().join(',') !== bekl) throw new Error(`teslimatta beklenmeyen hareket var (${mv.map((m) => m.product_id[1]).join(', ') || 'yok'})`);
-        const lotlar = adimlar.filter((a) => a.yeni?.lotAd).map((a) => ({ productId: a.yeni!.productId, lotNo: a.yeni!.lotAd, qty: 1 }));
+        const lotlar = adimlar.filter((a) => a.yeni?.lotAd).map((a) => ({ productId: a.yeni!.productId, lotNo: a.yeni!.lotAd, qty: a.yeni!.qty }));
         const t = await validateSalePickingsFromBranch(odoo.so.id, branch!.odooLocationId!, soCid, lotlar);
         if (!t.ok) throw new Error(`teslimat: ${t.errors.join('; ')}`);
         if (t.stoksuz.length) yapilan.push(`UYARI eksiye düştü: ${t.stoksuz.join('; ')}`);
         const sonMl = await satisHareketSatirlari(odoo.so.id);
-        for (const [i, a] of adimlar.entries()) if (a.yeni) { const m = sonMl.filter((x) => x.productId === a.yeni!.productId).pop(); if (m) teslimLot.set(i, m.lotAdi); }
+        for (const [i, a] of adimlar.entries()) if (a.yeni) { const ms = sonMl.filter((x) => x.productId === a.yeni!.productId); let k = a.yeni.qty; const sec: string[] = []; for (const m of [...ms].reverse()) { if (k <= 0.001) break; if (!sec.includes(m.lotAdi)) sec.push(m.lotAdi); k -= m.qty; } if (sec.length) teslimLot.set(i, sec.join(', ')); }
         yapilan.push('yeni ürünler teslim edildi');
       }
       // 5) fatura
@@ -1521,12 +1530,12 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
         for (const [i, a] of adimlar.entries()) {
           if (a.tip === 'CIKAR' && a.eski?.fs) { komut.push([2, a.eski.fs.id]); odooFark -= Number(a.eski.fs.price_total); }
           if (a.tip === 'DEGISTIR' && a.yeni) {
-            const vals = { product_id: a.yeni.productId, name: a.yeni.ad, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] };
-            if (a.eski?.fs) { komut.push([1, a.eski.fs.id, vals]); odooFark -= Number(a.eski.fs.price_total); } else komut.push([0, 0, { ...vals, quantity: 1 }]);
+            const vals = { product_id: a.yeni.productId, name: a.yeni.ad, quantity: a.yeni.qty, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] };
+            if (a.eski?.fs) { komut.push([1, a.eski.fs.id, vals]); odooFark -= Number(a.eski.fs.price_total); } else komut.push([0, 0, vals]);
             odooFark += a.yeni.lineTotal;
           }
           if (a.tip === 'EKLE' && a.yeni) {
-            komut.push([0, 0, { product_id: a.yeni.productId, name: a.yeni.ad, quantity: 1, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] }]);
+            komut.push([0, 0, { product_id: a.yeni.productId, name: a.yeni.ad, quantity: a.yeni.qty, price_unit: a.yeni.priceUnit, discount: a.yeni.discountPct, ...(a.yeni.taxId ? { tax_ids: [[6, 0, [a.yeni.taxId]]] } : {}), sale_line_ids: [[6, 0, [yeniSoSatir.get(i)]]] }]);
             odooFark += a.yeni.lineTotal;
           }
         }
@@ -1535,7 +1544,7 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
         await cagir('account.move', 'action_post', [[f.id]], sirketCtx(f.company_id[0]));
         const [son] = (await execute('account.move', 'read', [[f.id], ['state', 'amount_total']], TUM)) as any[];
         const beklenen = yuvarla(Number(once.amount_total) + odooFark);
-        const tolerans = 0.05 + adimlar.reduce((s, a) => s + (a.yeni ? a.yeni.unitPrice * 0.00005 : 0), 0);
+        const tolerans = 0.05 + adimlar.reduce((s, a) => s + (a.yeni ? a.yeni.unitPrice * a.yeni.qty * 0.00005 : 0), 0);
         if (son.state !== 'posted') throw new Error('fatura yeniden onaylanamadı (taslakta kaldı)');
         if (Math.abs(Number(son.amount_total) - beklenen) > tolerans) throw new Error(`fatura toplamı beklenen ${beklenen}, Odoo ${son.amount_total}`);
         yapilan.push(`fatura ${f.name} yeni toplam ${son.amount_total}`);
@@ -1582,7 +1591,7 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
         if (a.tip === 'DEGISTIR') await tx.saleItem.update({ where: { id: a.eski!.item.id }, data: { ...veri, ...(placeholder ? { productId: placeholder.id } : {}) } });
         if (a.tip === 'EKLE') {
           if (!placeholder) throw new Error('Odoo yer tutucu ürünü bulunamadı');
-          await tx.saleItem.create({ data: { saleId, productId: placeholder.id, qty: 1, status: ornekDurum === 'VOID' ? 'DELIVERED' : ornekDurum, ...veri } });
+          await tx.saleItem.create({ data: { saleId, productId: placeholder.id, qty: y.qty, status: ornekDurum === 'VOID' ? 'DELIVERED' : ornekDurum, ...veri } });
         }
       }
       const tum = await tx.saleItem.findMany({ where: { saleId, status: { not: 'VOID' } } });
@@ -1606,7 +1615,7 @@ export async function kalemDuzeltUygula(saleId: string, g: KalemGirdi, sebep: st
       await tx.sale.update({ where: { id: saleId }, data: { sgkAmount: sgk > 0 ? new Prisma.Decimal(sgk) : null, prescriptionAmount: vakif > 0 ? new Prisma.Decimal(vakif) : null } });
       await tx.auditLog.create({ data: { userId, action: 'MUDAHALE_KALEM', entity: 'Sale', entityId: saleId, payload: {
         saleId, sebep, fark: p.fark, odoo: yapilan,
-        islemler: adimlar.map((a, i) => ({ tip: a.tip, eski: a.eski ? { itemId: a.eski.item.id, ad: a.eski.ad, odooProductId: a.eski.item.odooProductId, lotNo: a.eski.item.lotNo, unitPrice: a.eski.item.unitPrice.toString(), discount: a.eski.item.discount.toString(), lineTotal: a.eski.item.lineTotal.toString(), iadeLot: a.eski.ml?.lotAdi ?? null } : null, yeni: a.yeni ? { productId: a.yeni.productId, ad: a.yeni.posAd, lot: teslimLot.get(i) ?? a.yeni.lotAd, lineTotal: a.yeni.lineTotal, soSatir: yeniSoSatir.get(i) ?? null } : null })),
+        islemler: adimlar.map((a, i) => ({ tip: a.tip, eski: a.eski ? { itemId: a.eski.item.id, ad: a.eski.ad, odooProductId: a.eski.item.odooProductId, lotNo: a.eski.item.lotNo, unitPrice: a.eski.item.unitPrice.toString(), discount: a.eski.item.discount.toString(), lineTotal: a.eski.item.lineTotal.toString(), qty: a.eski.item.qty, iadeLot: a.eski.mls.map((m) => m.lotAdi).join(', ') || null } : null, yeni: a.yeni ? { qty: a.yeni.qty, productId: a.yeni.productId, ad: a.yeni.posAd, lot: teslimLot.get(i) ?? a.yeni.lotAd, lineTotal: a.yeni.lineTotal, soSatir: yeniSoSatir.get(i) ?? null } : null })),
         eskiToplam: { gross: sale.grossTotal.toString(), discount: sale.discountTotal.toString(), net: sale.netTotal.toString(), tax: sale.taxTotal.toString() },
         ozet: p.satirlar,
       } } });
