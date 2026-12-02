@@ -562,7 +562,24 @@ export async function etiketMerkeziOkut(
       }
     }
     if (!eslesen.length) return { ok: false, mesaj: 'Bu UTS karekodu sistemde hiçbir ürüne kayıtlı değil' };
-    if (eslesen.length > 1) return { ok: false, mesaj: `Bu UTS kodu ${eslesen.length} farklı lotta kayıtlı — Stok Yönetimi'nden kontrol edin` };
+    if (eslesen.length > 1) {
+      // 02.12.2026 — şirketler arası transferde UTS hem kaynak (stoksuz) hem hedef lotta bulunur:
+      // seçili konumda stoğu olan TEK lot varsa o alınır.
+      const konumda = await lotQuantlari(eslesen.map((l) => l.id), lokId);
+      const lotlar = [...new Set(konumda.map((q) => m2oId(q.lot_id)).filter(Boolean))];
+      if (lotlar.length === 1) {
+        eslesen = eslesen.filter((l) => l.id === lotlar[0]);
+      } else if (lotlar.length === 0) {
+        const her = await lotQuantlari(eslesen.map((l) => l.id), null);
+        return {
+          ok: false,
+          mesaj: her.length ? `Bu ürün ${lokasyon}'de stokta değil` : 'Bu ürün hiçbir konumda stokta görünmüyor (satılmış olabilir)',
+          digerKonumlar: konumOzeti(her),
+        };
+      } else {
+        return { ok: false, mesaj: `Bu UTS kodu ${lokasyon}'de ${lotlar.length} farklı lotta stokta — Stok Yönetimi'nden kontrol edin` };
+      }
+    }
     const lot = eslesen[0];
     if (haricLot.has(lot.id)) return { ok: false, mesaj: 'Bu ürün zaten listede' };
     const buradaki = await lotQuantlari([lot.id], lokId);
