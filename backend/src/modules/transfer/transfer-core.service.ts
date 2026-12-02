@@ -1,4 +1,5 @@
 import { execute } from '../odoo/odoo.service';
+import { LOKASYON_ID_MAP } from '../odoo/odooLocations';
 import { getBranchCodeByOdooLocationId } from '../uts/uts-kurum.service';
 import {
   baslatSirketlerArasiTransfer,
@@ -494,7 +495,9 @@ export async function baslatTransfer(input: BaslatTransferInput): Promise<Baslat
     }
   }
 
-  if (input.hemenKabul && sonuc.success && sonuc.durum === 'bekliyor') {
+  // 02.12.2026 — Ana Depo'dan çıkan transferler mağazada kabul beklemez, doğrudan teslim edilir.
+  const anaDepodan = input.kaynakLocationId === LOKASYON_ID_MAP.ANADEPO;
+  if ((input.hemenKabul || anaDepodan) && sonuc.success && sonuc.durum === 'bekliyor') {
     const kabul = await kabulEtTransfer({
       kabulPickingId: sonuc.kabulPickingId,
       transferRef: sonuc.transferRef,
@@ -506,7 +509,9 @@ export async function baslatTransfer(input: BaslatTransferInput): Promise<Baslat
     return {
       ...sonuc,
       success: true,
-      message: 'Transfer başlatıldı ve otomatik kabul edildi.',
+      message: anaDepodan && !input.hemenKabul
+        ? 'Ana Depo transferi — doğrudan mağaza stoğuna teslim edildi (kabul gerekmez).'
+        : 'Transfer başlatıldı ve otomatik kabul edildi.',
     };
   }
 
