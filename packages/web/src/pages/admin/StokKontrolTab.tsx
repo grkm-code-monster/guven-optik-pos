@@ -10,6 +10,7 @@ import { createTransfer, searchTransferProductLots } from '../../api/transfer.ap
 import { extractApiErrorMessage } from '../../utils/extractApiErrorMessage'
 import { transferHataMesaji } from '../../utils/transferError'
 import { AccordionSection, PRIMARY } from '../StokSorgulaPage'
+import { adminApi } from './AdminLayout'
 
 const LOKASYONLAR = ['GVN1', 'GVN3', 'GVN4', 'GVN6', 'GVN8', 'GVN9', 'GVNP', 'GVN2', 'GVN7', 'GVN10', 'GUVENP2', 'ANADEPO', 'ETICARET', 'GVN5']
 // 25.11.2026 — filtre paneli Depo › Stok Durumu ile aynı görünümde: şube radyo listesi (alfabetik)
@@ -149,6 +150,17 @@ export default function StokKontrolTab() {
   const [stokDurumu, setStokDurumu] = useState<'tumu' | 'var' | 'sifir'>('tumu')
   const [sadeceStokta, setSadeceStokta] = useState(true)
   const [lokasyon, setLokasyon] = useState('')
+  // 02.12.2026 — filtrede yalnız aktif şubeler (+ Ana Depo); okunamazsa tam liste
+  const [aktifKodlar, setAktifKodlar] = useState<Set<string> | null>(null)
+  useEffect(() => {
+    adminApi.get('/admin/branches', { params: { aktif: 1 } })
+      .then((res) => {
+        const kodlar = ((res.data?.data ?? []) as Array<{ code?: string }>).map((x) => String(x.code ?? '').toUpperCase()).filter(Boolean)
+        setAktifKodlar(kodlar.length ? new Set(kodlar) : null)
+      })
+      .catch(() => setAktifKodlar(null))
+  }, [])
+  const lokasyonListesi = useMemo(() => (aktifKodlar ? LOKASYON_SIRALI.filter((l) => aktifKodlar.has(l)) : LOKASYON_SIRALI), [aktifKodlar])
   const [kdv, setKdv] = useState('')
   const [urunler, setUrunler] = useState<StokKontrolUrun[]>([])
   const [loading, setLoading] = useState(false)
@@ -475,7 +487,7 @@ export default function StokKontrolTab() {
 
         <AccordionSection title="ŞUBE / LOKASYON" open={acikBolum.sube} onToggle={() => setAcikBolum((s) => ({ ...s, sube: !s.sube }))}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {['', ...LOKASYON_SIRALI].map((l) => (
+            {['', ...lokasyonListesi].map((l) => (
               <label
                 key={l || 'tumu'}
                 style={{

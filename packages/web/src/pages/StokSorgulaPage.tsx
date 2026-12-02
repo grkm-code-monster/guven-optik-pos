@@ -120,7 +120,7 @@ export function StockQueryPanel({ variant = 'pos' }: { variant?: 'pos' | 'admin'
   useEffect(() => {
     setLoadingLoc(true)
     api
-      .get('/admin/branches')
+      .get('/admin/branches', { params: { aktif: 1 } })
       .then((res) => {
         const data: OdooLocation[] = res.data?.data ?? []
         setLocations(data)
@@ -132,7 +132,7 @@ export function StockQueryPanel({ variant = 'pos' }: { variant?: 'pos' | 'admin'
   }, [api])
 
   const locationOptions = useMemo(() => {
-    return [...locations].sort((a, b) => a.name.localeCompare(b.name, 'tr'))
+    return [...locations].sort((a, b) => a.name.localeCompare(b.name, 'tr', { numeric: true }))
   }, [locations])
 
   const displayRows = useMemo(() => {

@@ -1139,8 +1139,38 @@ router.patch('/branch/:branchId/yedek-sorumlu', async (req: Request, res: Respon
 });
 
 // Odoo'dan şubeleri çek (POS stok sorgu — tüm şubeler)
-router.get('/branches', async (_req: Request, res: Response) => {
+router.get('/branches', async (req: Request, res: Response) => {
   try {
+    // 02.12.2026 — ?aktif=1: filtreler için yalnız ÇALIŞAN şubelerin lokasyonları (+ Ana Depo).
+    // Pasif şubeler ve şubeye bağlı olmayan Odoo "Stok" lokasyonları listelenmez.
+    if (req.query.aktif === '1') {
+      // Çalışan şube = aktif işaretli VE en az bir aktif kullanıcısı olan şube (personelsiz GVN10/GVNP/WEB elenir)
+      const aktifler = await prisma.branch.findMany({
+        where: { isActive: true, users: { some: { isActive: true } } },
+        select: { code: true, name: true, odooLocationId: true },
+      });
+      const kodByLoc = new Map<number, string>();
+      for (const b of aktifler) {
+        const loc = b.odooLocationId ?? LOKASYON_ID_MAP[String(b.code).toUpperCase()];
+        if (loc) kodByLoc.set(loc, String(b.code).toUpperCase());
+      }
+      for (const kod of ['ANADEPO']) {
+        const loc = LOKASYON_ID_MAP[kod];
+        if (loc && !kodByLoc.has(loc)) kodByLoc.set(loc, kod);
+      }
+      const ids = [...kodByLoc.keys()];
+      const locs = (await execute(
+        'stock.location',
+        'search_read',
+        [[['id', 'in', ids]]],
+        { fields: ['id', 'name', 'complete_name', 'company_id'], ...ODOO_ALL_COMPANIES_KWARGS },
+      )) as Array<{ id: number; name: string; complete_name?: string; company_id?: [number, string] }>;
+      const data = locs
+        .map((l) => ({ ...l, code: kodByLoc.get(l.id) }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'tr', { numeric: true }));
+      return res.json({ success: true, data });
+    }
+
     const dbBranches = await prisma.branch.findMany({
       where: { odooLocationId: { not: null } },
       select: { name: true, code: true, odooLocationId: true },
