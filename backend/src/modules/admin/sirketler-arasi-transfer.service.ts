@@ -1,5 +1,6 @@
 import { buildOdooTaxAccessContext, execute } from '../odoo/odoo.service';
 import { enrichKalemlerWithUtsFromLot, assertTrackedKalemlerHaveLot } from '../transfer/transfer-kalem.util';
+import { lotlariHareketlereYaz } from '../transfer/lot-esle.util';
 import { resolveTransferKalemMaliyet } from '../transfer/transfer-maliyet.util';
 import { LOKASYON_ID_MAP } from '../odoo/odooLocations';
 import {
@@ -364,7 +365,7 @@ async function resolveHedefLotId(
   hedefSirketId: number,
 ): Promise<number | undefined> {
   if (!kalem.lotId) return undefined;
-  const kaynakLotData = await execute('stock.lot', 'read', [[kalem.lotId]], { fields: ['id', 'name', 'ref'] });
+  const kaynakLotData = await execute('stock.lot', 'read', [[kalem.lotId]], { fields: ['id', 'name', 'ref', 'x_uts_kodu'] });
   const lotAdi = kaynakLotData[0]?.name ?? `LOT-${kalem.lotId}`;
   const mevcutLot = await execute(
     'stock.lot',
@@ -380,6 +381,16 @@ async function resolveHedefLotId(
     company_id: hedefSirketId,
   };
   if (kaynakLotData[0]?.ref) yeniLotVals.ref = kaynakLotData[0].ref;
+  // 02.12.2026 — UTS karekodu hedef lota da taşınır (mağazada karekod okutulunca ürün bulunsun)
+  if (typeof kaynakLotData[0]?.x_uts_kodu === 'string' && kaynakLotData[0].x_uts_kodu.trim()) {
+    yeniLotVals.x_uts_kodu = kaynakLotData[0].x_uts_kodu.trim();
+    try {
+      return await execute('stock.lot', 'create', [yeniLotVals], {}, hedefSirketId);
+    } catch (e) {
+      console.warn('[sirketler-arasi] UTS kodu hedef lota yazılamadı, UTS\'siz oluşturuluyor:', e instanceof Error ? e.message : e);
+      delete yeniLotVals.x_uts_kodu;
+    }
+  }
   return execute('stock.lot', 'create', [yeniLotVals], {}, hedefSirketId);
 }
 
@@ -684,8 +695,9 @@ export async function baslatSirketlerArasiTransfer(input: {
       rollback: () => rollbackPicking(inPickingId, hedefSirketId),
     });
 
+    const inMoveIds: number[] = [];
     for (const kalem of grup) {
-      await execute(
+      const mid = await execute(
         'stock.move',
         'create',
         [{
@@ -700,46 +712,22 @@ export async function baslatSirketlerArasiTransfer(input: {
         {},
         hedefSirketId,
       );
+      inMoveIds.push(Number(mid));
     }
 
     await execute('stock.picking', 'action_confirm', [[inPickingId]], {}, hedefSirketId);
     await execute('stock.picking', 'action_assign', [[inPickingId]], {}, hedefSirketId);
 
-    const inMoveLines = await execute(
-      'stock.move.line',
-      'search_read',
-      [[['picking_id', '=', inPickingId]]],
-      { fields: ['id', 'product_id', 'lot_id'], limit: 100 },
-      hedefSirketId,
-    );
-
-    if (inMoveLines.length === 0) {
-      for (const kalem of grup) {
-        const hedefProdId = kalem.resolvedProductId ?? kalem.productId;
-        const mlVals: Record<string, unknown> = {
-          picking_id: inPickingId,
-          product_id: hedefProdId,
-          quantity: kalem.miktar || 1,
-          location_id: tedarikciLokId,
-          location_dest_id: hedefId,
-          product_uom_id: 1,
-        };
-        const lotId = await resolveHedefLotId(kalem, hedefProdId, hedefSirketId);
-        if (lotId) mlVals.lot_id = lotId;
-        await execute('stock.move.line', 'create', [mlVals], {}, hedefSirketId);
-      }
-    } else {
-      for (let i = 0; i < inMoveLines.length; i++) {
-        const kalemI = grup[i];
-        const writeVals: Record<string, unknown> = { quantity: kalemI?.miktar || 1 };
-        if (kalemI?.lotId) {
-          const lineProductId = inMoveLines[i].product_id?.[0] ?? kalemI.resolvedProductId ?? kalemI.productId;
-          const lotId = await resolveHedefLotId(kalemI, lineProductId, hedefSirketId);
-          if (lotId) writeVals.lot_id = lotId;
-        }
-        await execute('stock.move.line', 'write', [[inMoveLines[i].id], writeVals], {}, hedefSirketId);
-      }
-    }
+    // 02.12.2026 — lot eşleştirme hareket (move) bazında; sıra numarasıyla eşleştirme kaldırıldı
+    await lotlariHareketlereYaz({
+      pickingId: inPickingId,
+      companyId: hedefSirketId,
+      kalemler: grup,
+      moveIds: inMoveIds,
+      locationId: tedarikciLokId,
+      locationDestId: hedefId,
+      lotCoz: (kalem, productId) => resolveHedefLotId(kalem as SirketlerArasiKalem, productId, hedefSirketId),
+    });
 
     const inPickData = await execute('stock.picking', 'read', [[inPickingId]], { fields: ['id', 'name', 'state'] }, hedefSirketId);
     ctx.kayitlar.hedefPickingName = inPickData[0]?.name;
@@ -809,8 +797,9 @@ export async function baslatSirketlerArasiTransfer(input: {
       rollback: () => rollbackPicking(outPickingId, kaynakSirketId),
     });
 
+    const outMoveIds: number[] = [];
     for (const kalem of grup) {
-      await execute(
+      const mid = await execute(
         'stock.move',
         'create',
         [{
@@ -825,60 +814,21 @@ export async function baslatSirketlerArasiTransfer(input: {
         {},
         kaynakSirketId,
       );
+      outMoveIds.push(Number(mid));
     }
 
     await execute('stock.picking', 'action_confirm', [[outPickingId]], {}, kaynakSirketId);
     await execute('stock.picking', 'action_assign', [[outPickingId]], {}, kaynakSirketId);
 
-    const outMoveLines = await execute(
-      'stock.move.line',
-      'search_read',
-      [[['picking_id', '=', outPickingId]]],
-      { fields: ['id', 'product_id', 'lot_id'], limit: 100 },
-      kaynakSirketId,
-    );
-
-    if (outMoveLines.length === 0) {
-      for (const kalem of grup) {
-        const productId = kalem.resolvedProductId ?? kalem.productId;
-        const quants = await execute(
-          'stock.quant',
-          'search_read',
-          [[['location_id', '=', kaynakId], ['product_id', '=', productId], ['quantity', '>', 0]]],
-          { fields: ['lot_id'], limit: 1 },
-          kaynakSirketId,
-        );
-        const mlVals: Record<string, unknown> = {
-          picking_id: outPickingId,
-          product_id: productId,
-          quantity: kalem.miktar || 1,
-          location_id: kaynakId,
-          location_dest_id: musteriLokId,
-          product_uom_id: 1,
-        };
-        if (quants[0]?.lot_id) mlVals.lot_id = quants[0].lot_id[0];
-        else if (kalem.lotId) mlVals.lot_id = kalem.lotId;
-        await execute('stock.move.line', 'create', [mlVals], {}, kaynakSirketId);
-      }
-    } else {
-      for (let i = 0; i < outMoveLines.length; i++) {
-        const kalem = grup[i];
-        const writeVals: Record<string, unknown> = { quantity: kalem?.miktar || 1 };
-        if (!outMoveLines[i].lot_id) {
-          const productId = kalem?.resolvedProductId ?? kalem?.productId;
-          const quants = await execute(
-            'stock.quant',
-            'search_read',
-            [[['location_id', '=', kaynakId], ['product_id', '=', productId], ['quantity', '>', 0]]],
-            { fields: ['lot_id'], limit: 1 },
-            kaynakSirketId,
-          );
-          if (quants[0]?.lot_id) writeVals.lot_id = quants[0].lot_id[0];
-          else if (kalem?.lotId) writeVals.lot_id = kalem.lotId;
-        }
-        await execute('stock.move.line', 'write', [[outMoveLines[i].id], writeVals], {}, kaynakSirketId);
-      }
-    }
+    // 02.12.2026 — istenen lot zorunlu: Odoo'nun FIFO ile rezerve ettiği farklı lot ezilir
+    await lotlariHareketlereYaz({
+      pickingId: outPickingId,
+      companyId: kaynakSirketId,
+      kalemler: grup,
+      moveIds: outMoveIds,
+      locationId: kaynakId,
+      locationDestId: musteriLokId,
+    });
 
     await execute('stock.picking', 'button_validate', [[outPickingId]], {}, kaynakSirketId);
     const outData = await execute('stock.picking', 'read', [[outPickingId]], { fields: ['id', 'name', 'state'] }, kaynakSirketId);

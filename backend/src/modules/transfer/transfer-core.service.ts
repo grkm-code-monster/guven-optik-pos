@@ -1,5 +1,6 @@
 import { execute } from '../odoo/odoo.service';
 import { LOKASYON_ID_MAP } from '../odoo/odooLocations';
+import { lotlariHareketlereYaz } from './lot-esle.util';
 import { getBranchCodeByOdooLocationId } from '../uts/uts-kurum.service';
 import {
   baslatSirketlerArasiTransfer,
@@ -240,8 +241,9 @@ async function baslatSirketIciTransfer(
     kaynakSirketId,
   ) as number;
 
+  const moveIds: number[] = [];
   for (const kalem of kalemler) {
-    await execute(
+    const mid = await execute(
       'stock.move',
       'create',
       [{
@@ -256,25 +258,21 @@ async function baslatSirketIciTransfer(
       {},
       kaynakSirketId,
     );
+    moveIds.push(Number(mid));
   }
 
   await execute('stock.picking', 'action_confirm', [[pickingId]], {}, kaynakSirketId);
   await execute('stock.picking', 'action_assign', [[pickingId]], {}, kaynakSirketId);
 
-  const moveLines = await execute(
-    'stock.move.line',
-    'search_read',
-    [[['picking_id', '=', pickingId]]],
-    { fields: ['id', 'product_id'], limit: 100 },
-    kaynakSirketId,
-  ) as Array<{ id: number }>;
-
-  for (let i = 0; i < moveLines.length; i++) {
-    const ilgiliKalem = kalemler[i];
-    const writeVals: Record<string, unknown> = { quantity: ilgiliKalem?.miktar || 1 };
-    if (ilgiliKalem?.lotId) writeVals.lot_id = ilgiliKalem.lotId;
-    await execute('stock.move.line', 'write', [[moveLines[i].id], writeVals], {}, kaynakSirketId);
-  }
+  // 02.12.2026 — lot eşleştirme hareket (move) bazında; istenen lot zorunlu
+  await lotlariHareketlereYaz({
+    pickingId,
+    companyId: kaynakSirketId,
+    kalemler: kalemler.map((k) => ({ miktar: k.miktar, lotId: k.lotId ?? undefined })),
+    moveIds,
+    locationId: kaynakId,
+    locationDestId: hedefId,
+  });
 
   const pickingData = await execute(
     'stock.picking',
