@@ -8,6 +8,7 @@ import {
   resolveTaxExclusiveAmount,
   tipFromVkn,
   type InboxInvoiceDetail,
+  type InboxInvoiceListItem,
   type UyumsoftSupplierParty,
 } from '../uyumsoft/uyumsoft.service';
 
@@ -211,7 +212,7 @@ export async function listeleGelenFaturalar(opts?: {
   const kayitlar = await prisma.bekleyenFatura.findMany({
     where,
     orderBy: { createdAt: 'desc' },
-    take: 200,
+    take: 2000,
   });
 
   let ozetler = kayitlar.map(kayittanOzet);
@@ -234,7 +235,7 @@ export async function listeleGelenFaturalar(opts?: {
     return b.createdAt.getTime() - a.createdAt.getTime();
   });
 
-  return ozetler.slice(0, 100);
+  return ozetler.slice(0, 1000);
 }
 
 export async function cekGelenFaturalar(opts?: {
@@ -268,26 +269,46 @@ export async function cekGelenFaturalar(opts?: {
   const createBas = new Date(faturaBas.getTime() - 120 * 86400000);
   const createBit = new Date(Math.max(faturaBit.getTime(), Date.now()) + 7 * 86400000);
 
-  const liste = await getInboxInvoiceList(uyumsoftSirketId, {
-    executionStartDate: faturaBas,
-    executionEndDate: faturaBit,
-    createStartDate: createBas,
-    createEndDate: createBit,
-    pageSize,
-    pageIndex,
-    onlyUnread: opts?.onlyUnread ?? true,
-  });
+  // 02.12.2026 — Uyumsoft listeyi ESKİDEN YENİYE sıralıyor; eskiden yalnız 1. sayfa (en eski 50) çekildiği için
+  // yeni faturalar hiç gelmiyordu. Artık aralıktaki TÜM sayfalar taranır, sistemde olmayanların detayı çekilir.
+  // Zaten kayıtlı faturaların detayı tekrar çekilmez (yalnız Uyumsoft durumu değiştiyse güncellenir).
+  void pageSize; void pageIndex;
+  const TARAMA_SAYFA = 100;
+  const MAKS_SAYFA = 30;
+  const MAKS_YENI_DETAY = 120; // tek basışta en fazla bu kadar yeni fatura; fazlası "devam" ile
+  const tumItems: InboxInvoiceListItem[] = [];
+  let totalCount = 0;
+  for (let p = 0; p < MAKS_SAYFA; p++) {
+    const sayfa = await getInboxInvoiceList(uyumsoftSirketId, {
+      executionStartDate: faturaBas,
+      executionEndDate: faturaBit,
+      createStartDate: createBas,
+      createEndDate: createBit,
+      pageSize: TARAMA_SAYFA,
+      pageIndex: p,
+      onlyUnread: opts?.onlyUnread ?? true,
+    });
+    totalCount = sayfa.totalCount;
+    tumItems.push(...sayfa.items);
+    if (!sayfa.items.length || (p + 1) * TARAMA_SAYFA >= sayfa.totalCount) break;
+  }
 
   let eklenen = 0;
   let guncellenen = 0;
   let aralikDisiSayisi = 0;
 
-  const validItems = liste.items.filter((item) => item.documentId);
+  const gorulen = new Set<string>();
+  const validItems = tumItems.filter((item) => {
+    if (!item.documentId || gorulen.has(item.documentId)) return false;
+    gorulen.add(item.documentId);
+    return true;
+  });
   const documentIds = validItems.map((item) => item.documentId);
 
   const mevcutKayitlar = documentIds.length
     ? await prisma.bekleyenFatura.findMany({
         where: { uyumsoftEttn: { in: documentIds } },
+        select: { id: true, uyumsoftEttn: true, uyumsoftDurum: true },
       })
     : [];
   const mevcutByEttn = new Map(
@@ -296,7 +317,23 @@ export async function cekGelenFaturalar(opts?: {
       .map((k) => [k.uyumsoftEttn as string, k]),
   );
 
-  const detaySonuclari = await mapWithConcurrency(validItems, DETAY_CONCURRENCY, async (item) => {
+  // Kayıtlı olanlar: yalnız durum değiştiyse güncelle (detay çekmeden)
+  for (const item of validItems) {
+    const mevcut = mevcutByEttn.get(item.documentId);
+    if (mevcut && item.status && mevcut.uyumsoftDurum !== item.status) {
+      await prisma.bekleyenFatura.update({ where: { id: mevcut.id }, data: { uyumsoftDurum: item.status } });
+      guncellenen += 1;
+    }
+  }
+
+  // Yeniler: en yeni fatura önce
+  const yeniItems = validItems
+    .filter((item) => !mevcutByEttn.has(item.documentId))
+    .sort((x, y) => String(y.issueDate ?? '').localeCompare(String(x.issueDate ?? '')));
+  const buTur = yeniItems.slice(0, MAKS_YENI_DETAY);
+  const kalanYeni = yeniItems.length - buTur.length;
+
+  const detaySonuclari = await mapWithConcurrency(buTur, DETAY_CONCURRENCY, async (item) => {
     try {
       const detay = await getInboxInvoice(uyumsoftSirketId, item.documentId);
       return { item, detay };
@@ -306,8 +343,9 @@ export async function cekGelenFaturalar(opts?: {
     }
   });
 
+  let detayHatasi = 0;
   for (const { item, detay } of detaySonuclari) {
-    if (!detay) continue;
+    if (!detay) { detayHatasi += 1; continue; }
 
     const ozet = detaydanOzet(detay, item.issueDate);
     if (!faturaTarihiAralikta(ozet.issueDate, faturaBasStr, faturaBitStr)) {
@@ -315,7 +353,6 @@ export async function cekGelenFaturalar(opts?: {
       continue;
     }
 
-    const mevcut = mevcutByEttn.get(item.documentId);
     const kalemlerJson = JSON.stringify(
       detay.lines.map((k) => ({
         stokKodu: k.stokKodu,
@@ -328,21 +365,7 @@ export async function cekGelenFaturalar(opts?: {
       })),
     );
 
-    if (mevcut) {
-      await prisma.bekleyenFatura.update({
-        where: { id: mevcut.id },
-        data: {
-          uyumsoftNo: detay.invoiceNo,
-          tedarikciAdi: detay.supplierTitle,
-          uyumsoftVeri: JSON.stringify(ozet),
-          uyumsoftDurum: item.status,
-          uyumsoftSirketId,
-          kalemler: kalemlerJson,
-          aciklama: `Uyumsoft gelen fatura — ${detay.supplierTitle}`,
-        },
-      });
-      guncellenen += 1;
-    } else {
+    try {
       await prisma.bekleyenFatura.create({
         data: {
           girisTipi: GIRIS_TIPI,
@@ -360,19 +383,24 @@ export async function cekGelenFaturalar(opts?: {
         },
       });
       eklenen += 1;
+    } catch (err) {
+      // aynı anda iki kez basılırsa benzersiz ETTN çakışır — kayıt zaten var demektir
+      if ((err as { code?: string })?.code === 'P2002') continue;
+      throw err;
     }
   }
+  if (detayHatasi) console.warn(`[gelen-fatura] ${detayHatasi} faturanın detayı alınamadı (${uyumsoftSirketId})`);
 
-  const hasMore = (pageIndex + 1) * pageSize < liste.totalCount;
+  const hasMore = kalanYeni > 0;
   const sureMs = Date.now() - startedAt;
 
   return {
     eklenen,
     guncellenen,
-    toplam: liste.items.length,
-    pageIndex: liste.pageIndex,
-    pageSize: liste.pageSize,
-    totalCount: liste.totalCount,
+    toplam: validItems.length,
+    pageIndex: 0,
+    pageSize: validItems.length,
+    totalCount,
     hasMore,
     sureMs,
     aralikDisiSayisi,

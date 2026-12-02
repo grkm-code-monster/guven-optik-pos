@@ -3169,7 +3169,7 @@ function UrunGirisTab() {
       setGelenHasMore(!!res.data?.hasMore)
       setGelenTotalCount(Number(res.data?.totalCount ?? 0))
       setGelenCekOzet(
-        `Fatura tarihi ${aralik.baslangic}–${aralik.bitis} · Uyumsoft: ${res.data?.totalCount ?? 0} kayıt · bu sayfa ${res.data?.toplam ?? 0} · ekranda ${ekranAdet} · +${res.data?.eklenen ?? 0} yeni · ${res.data?.guncellenen ?? 0} güncellendi${typeof res.data?.aralikDisiSayisi === 'number' && res.data.aralikDisiSayisi > 0 ? ` · ${res.data.aralikDisiSayisi} aralık dışı elendi` : ''}${typeof res.data?.sureMs === 'number' ? ` · ${(res.data.sureMs / 1000).toFixed(1)} sn` : ''}`,
+        `Fatura tarihi ${aralik.baslangic}–${aralik.bitis} · Uyumsoft: ${res.data?.totalCount ?? 0} kayıt · ekranda ${ekranAdet} · +${res.data?.eklenen ?? 0} yeni · ${res.data?.guncellenen ?? 0} güncellendi${typeof res.data?.aralikDisiSayisi === 'number' && res.data.aralikDisiSayisi > 0 ? ` · ${res.data.aralikDisiSayisi} aralık dışı elendi` : ''}${typeof res.data?.sureMs === 'number' ? ` · ${(res.data.sureMs / 1000).toFixed(1)} sn` : ''}`,
       )
     } catch (e: unknown) {
       const err = e as { response?: { data?: { error?: string } }; message?: string }
@@ -6670,7 +6670,7 @@ function UrunGirisTab() {
                     onClick={() => void gelenFaturalariCek(true)}
                     style={{ ...btnSmall, fontSize: 12, alignSelf: 'center', marginTop: 4 }}
                   >
-                    {gelenYukleniyor ? 'Yükleniyor...' : `Daha fazla yükle (sayfa ${gelenPageIndex + 2}, toplam ~${gelenTotalCount})`}
+                    {gelenYukleniyor ? 'Yükleniyor...' : 'Kalan yeni faturaları da çek'}
                   </button>
                 ) : null}
               </div>
