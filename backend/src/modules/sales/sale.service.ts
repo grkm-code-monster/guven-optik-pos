@@ -1428,7 +1428,8 @@ export async function getSales(branchId: string | null, filters?: any) {
 
   return sales.map((s) => ({
     ...s,
-    itemsCount: s._count.items,
+    // 03.12.2026 — iptal (VOID) kalemler sayılmaz; satış detayıyla aynı sayı
+    itemsCount: s.items.filter((i) => i.status !== 'VOID').length,
     totalAmount: s.netTotal,
     itemDurum: rollupItemStatus(s.items),
     acikHesapKalan: acikHesapKalan(s.payments),

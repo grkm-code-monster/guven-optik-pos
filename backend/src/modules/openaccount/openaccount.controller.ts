@@ -165,7 +165,7 @@ async function fetchCustomerOpenSales(customerId: string): Promise<OpenSaleRow[]
     },
     include: {
       payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
-      _count: { select: { items: true } },
+      _count: { select: { items: { where: { status: { not: 'VOID' } } } } },
     },
     orderBy: { createdAt: 'asc' },
   });
