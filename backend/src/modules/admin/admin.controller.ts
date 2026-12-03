@@ -4268,23 +4268,56 @@ router.get('/transfer-aksiyon-log', async (req, res) => {
 // ── TRANSFER İÇİN ÜRÜN/LOT ARAMA ──────────────────────────────────
 router.get('/transfer-urun-ara', async (req, res) => {
   try {
-    const q = String(req.query.q ?? '').trim()
-    if (!q || q.length < 2) return res.json({ data: [] })
+    const ham = String(req.query.q ?? '').replace(/\u001d/g, '').trim()
+    if (!ham || ham.length < 2) return res.json({ data: [] })
+    // Okuyucu '-' işaretini '*' olarak gönderir (GRS*18082026*… → GRS-18082026-…)
+    const q = ham.replace(/\*/g, '-')
+    const CTX = { context: { allowed_company_ids: ODOO_ALL_COMPANY_IDS } }
+    const nrm = (s: string) => s.replace(/[^0-9A-Za-z]/g, '').toUpperCase()
+    const norm = nrm(ham)
+    const LOT_FIELDS = ['id', 'name', 'ref', 'product_id', 'x_uts_kodu']
 
-    // 1) Lot/seri no ile ara
-    const lotDomain: any[] = [
-      '|', '|', '|', '|',
-      ['name', 'ilike', q],
-      ['ref', 'ilike', q],
-      ['product_id.name', 'ilike', q],
-      ['product_id.default_code', 'ilike', q],
-      ['product_id.barcode', 'ilike', q],
-    ]
+    let lots: any[] = []
+    if (/^01\d{14}21/.test(norm)) {
+      // 03.12.2026 — UTS karekodu: lotun x_uts_kodu alanıyla birebir eşleşir
+      const gtin = norm.slice(2, 16)
+      const adaylar = (await execute('stock.lot', 'search_read', [[['x_uts_kodu', 'ilike', gtin]]], {
+        fields: LOT_FIELDS, limit: 2000, ...CTX,
+      })) as any[]
+      lots = adaylar.filter((l) => typeof l.x_uts_kodu === 'string' && nrm(l.x_uts_kodu) === norm)
+      if (!lots.length) {
+        // Ayraçsız okutmada seri sonraki alanlarla birleşik gelir: en uzun örtüşen çekirdek alınır
+        const c = adaylar
+          .map((l) => ({ l, c: typeof l.x_uts_kodu === 'string' ? nrm(l.x_uts_kodu.split(/[*(\u001d]/)[0]) : '' }))
+          .filter((x) => x.c.length > 18 && norm.startsWith(x.c))
+          .sort((a, b) => b.c.length - a.c.length)
+        if (c.length) lots = c.filter((x) => x.c.length === c[0].c.length).map((x) => x.l)
+      }
+    } else if (/^01\d{14}10/.test(q)) {
+      // Kendi etiketimiz: 01 + GTIN + 10 + lot (+21 seri) → lot adı
+      const m = /^01\d{14}10(GRS-\d{8}-[A-Z0-9]+-\d{3})/i.exec(q)
+      if (m) {
+        lots = (await execute('stock.lot', 'search_read', [[['name', '=ilike', m[1]]]], {
+          fields: LOT_FIELDS, limit: 5, ...CTX,
+        })) as any[]
+      }
+    }
 
-    const lots = await execute('stock.lot', 'search_read', [lotDomain], {
-      fields: ['id', 'name', 'ref', 'product_id'],
-      limit: 30,
-    })
+    if (!lots.length) {
+      // Lot/seri no, ürün adı, iç kod, barkod, UTS ile ara
+      const lotDomain: any[] = [
+        '|', '|', '|', '|', '|',
+        ['name', 'ilike', q],
+        ['ref', 'ilike', q],
+        ['product_id.name', 'ilike', q],
+        ['product_id.default_code', 'ilike', q],
+        ['product_id.barcode', 'ilike', q],
+        ['x_uts_kodu', 'ilike', q],
+      ]
+      lots = (await execute('stock.lot', 'search_read', [lotDomain], {
+        fields: LOT_FIELDS, limit: 30, ...CTX,
+      })) as any[]
+    }
 
     const result = []
     for (const lot of lots) {
@@ -4294,6 +4327,7 @@ router.get('/transfer-urun-ara', async (req, res) => {
         ], {
           fields: ['id', 'location_id', 'quantity'],
           limit: 5,
+          ...CTX,
         })
         for (const quant of quants) {
           result.push({

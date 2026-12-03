@@ -243,14 +243,17 @@ function LotTransferTab() {
 
   const LOKASYON_LISTESI = Object.keys(LOKASYON_ID_MAP).sort()
 
+  // Okuyucu karakterleri tek tek yazar: yalnızca EN SON aramanın sonucu ekrana yazılır
+  const aramaSiraRef = useRef(0)
   async function ara(q: string) {
-    if (!q || q.length < 2) { setAramaSonuclar([]); return }
+    const sira = ++aramaSiraRef.current
+    if (!q || q.length < 2) { setAramaSonuclar([]); setAramaYukleniyor(false); return }
     setAramaYukleniyor(true)
     try {
       const res = await adminApi.get(`/admin/transfer-urun-ara?q=${encodeURIComponent(q)}`)
-      setAramaSonuclar(res.data?.data ?? [])
-    } catch { setAramaSonuclar([]) }
-    finally { setAramaYukleniyor(false) }
+      if (sira === aramaSiraRef.current) setAramaSonuclar(res.data?.data ?? [])
+    } catch { if (sira === aramaSiraRef.current) setAramaSonuclar([]) }
+    finally { if (sira === aramaSiraRef.current) setAramaYukleniyor(false) }
   }
 
   function listeEkle(sonuc: typeof aramaSonuclar[0]) {
