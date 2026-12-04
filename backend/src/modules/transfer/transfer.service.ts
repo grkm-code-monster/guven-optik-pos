@@ -483,49 +483,58 @@ function subeKoduLokasyondan(locId: number | null): string | null {
     }
     return null;
 }
-async function mapPickingToTransfer(p: any, companyId: number) {
-    const moveLineFields = [
-        'id', 'product_id', 'lot_id', 'quantity', 'product_uom_id',
+/**
+ * 04.12.2026 — Liste için TOPLU okuma. Önceden her transfer için ayrı ayrı (paralel) 2-3 Odoo çağrısı
+ * yapılıyordu; 50+50 transferde yüzlerce eşzamanlı istek Odoo bağlantı havuzunu dolduruyordu
+ * ("The Connection Pool Is Full" → "Unknown XML-RPC tag 'TITLE'"). Artık tüm liste için 3 çağrı.
+ */
+async function mapPickingsToTransfers(pickings: any[], companyId: number) {
+    const ids = (pickings ?? []).map((p) => p.id).filter(Boolean);
+    if (!ids.length) return [];
+    const moveLines = ((await odooService.execute('stock.move.line', 'search_read', [[['picking_id', 'in', ids]]], {
+        fields: ['id', 'picking_id', 'product_id', 'lot_id', 'quantity', 'product_uom_id'],
+    }, companyId)) ?? []) as any[];
+    const satirli = new Set(moveLines.map((ml) => m2oId(ml.picking_id)));
+    const satirsiz = ids.filter((id) => !satirli.has(id));
+    // Satırı (move line) henüz olmayanlarda ürünler hareketlerden (stock.move) gösterilir — "0 ürün" görünmesin
+    const moves = satirsiz.length
+        ? ((await odooService.execute('stock.move', 'search_read', [[['picking_id', 'in', satirsiz]]], {
+            fields: ['picking_id', 'product_id', 'product_uom_qty'],
+        }, companyId)) ?? []) as any[]
+        : [];
+    const tumSatirlar = [
+        ...moveLines,
+        ...moves.map((m) => ({ id: null, picking_id: m.picking_id, product_id: m.product_id, lot_id: false, quantity: m.product_uom_qty })),
     ];
-    let moveLines: any[] = [];
-    try {
-        moveLines = (await odooService.execute('stock.move.line', 'search_read', [[['picking_id', '=', p.id]]], { fields: moveLineFields }, companyId)) ?? [];
-    }
-    catch (err) {
-        console.error('[transfer] stock.move.line:', odooErrMessage(err));
-        moveLines = [];
-    }
-    // 04.12.2026 — satır (move line) henüz yoksa ürünleri hareketlerden (stock.move) göster; "0 ürün" görünmesin
-    if (!moveLines.length) {
-        try {
-            const moves = (await odooService.execute('stock.move', 'search_read', [[['picking_id', '=', p.id]]], { fields: ['product_id', 'product_uom_qty'] }, companyId)) ?? [];
-            moveLines = moves.map((m: any) => ({ id: null, product_id: m.product_id, lot_id: false, quantity: m.product_uom_qty }));
-        }
-        catch (err) {
-            console.error('[transfer] stock.move:', odooErrMessage(err));
-        }
-    }
-    const urunler = await mapMoveLinesToUrunler(moveLines, companyId);
-    // 04.12.2026 — okunur gönderen/alıcı: şirketler arası girişte kaynak "Partners/Vendors" görünür;
-    // gerçek şube origin içindeki src/dst'den okunur.
-    const originStr = String(p.origin ?? '');
-    const srcId = Number(originStr.match(/\|src:(\d+)/)?.[1]) || m2oId(p.location_id);
-    const dstId = Number(originStr.match(/\|dst:(\d+)/)?.[1]) || m2oId(p.location_dest_id);
-    return {
-        kaynakSube: subeKoduLokasyondan(srcId),
-        hedefSube: subeKoduLokasyondan(dstId),
-        transferId: p.id,
-        transferRef: extractTransferRef(p),
-        refNo: p.name,
-        tarih: p.scheduled_date,
-        atanmaTarihi: p.create_date ?? null,
-        kabulTarihi: p.state === 'done' ? (p.date_done || null) : null,
-        gonderen: m2oName(p.location_id),
-        alici: m2oName(p.location_dest_id),
-        personel: parsePersonelFromNote(p.note),
-        durum: p.state,
-        urunler,
-    };
+    const urunler = await mapMoveLinesToUrunler(tumSatirlar, companyId);
+    const grup = new Map<number, any[]>();
+    tumSatirlar.forEach((ml, i) => {
+        const pid = m2oId(ml.picking_id) ?? 0;
+        if (!grup.has(pid)) grup.set(pid, []);
+        grup.get(pid)!.push(urunler[i]);
+    });
+    return pickings.map((p) => {
+        // Okunur gönderen/alıcı: şirketler arası girişte kaynak "Partners/Vendors" görünür;
+        // gerçek şube origin içindeki src/dst'den okunur.
+        const originStr = String(p.origin ?? '');
+        const srcId = Number(originStr.match(/\|src:(\d+)/)?.[1]) || m2oId(p.location_id);
+        const dstId = Number(originStr.match(/\|dst:(\d+)/)?.[1]) || m2oId(p.location_dest_id);
+        return {
+            kaynakSube: subeKoduLokasyondan(srcId),
+            hedefSube: subeKoduLokasyondan(dstId),
+            transferId: p.id,
+            transferRef: extractTransferRef(p),
+            refNo: p.name,
+            tarih: p.scheduled_date,
+            atanmaTarihi: p.create_date ?? null,
+            kabulTarihi: p.state === 'done' ? (p.date_done || null) : null,
+            gonderen: m2oName(p.location_id),
+            alici: m2oName(p.location_dest_id),
+            personel: parsePersonelFromNote(p.note),
+            durum: p.state,
+            urunler: grup.get(p.id) ?? [],
+        };
+    });
 }
 /** Frontend kategori kodu → Odoo product.category id */
 export const KATEGORI_ID_MAP: Record<string, number> = {
@@ -1265,7 +1274,7 @@ export async function listBekleyen(lokasyon) {
                 ...pickingListStateDomain(),
             ],
         ], { fields: PICKING_LIST_FIELDS, limit: 50, order: 'create_date desc' }, companyId));
-        const transferler = await Promise.all((pickinglar ?? []).map((p) => mapPickingToTransfer(p, companyId)));
+        const transferler = await mapPickingsToTransfers(pickinglar ?? [], companyId);
         return transferler;
     });
 }
@@ -1287,7 +1296,7 @@ export async function listGonderilen(lokasyon) {
                 ...pickingListStateDomain(),
             ],
         ], { fields: PICKING_LIST_FIELDS, limit: 50, order: 'create_date desc' }, companyId));
-        const transferler = await Promise.all((pickinglar ?? []).map((p) => mapPickingToTransfer(p, companyId)));
+        const transferler = await mapPickingsToTransfers(pickinglar ?? [], companyId);
         return transferler;
     });
 }
