@@ -495,7 +495,13 @@ export async function baslatTransfer(input: BaslatTransferInput): Promise<Baslat
 
   // 02.12.2026 — Ana Depo'dan çıkan transferler mağazada kabul beklemez, doğrudan teslim edilir.
   const anaDepodan = input.kaynakLocationId === LOKASYON_ID_MAP.ANADEPO;
-  if ((input.hemenKabul || anaDepodan) && sonuc.success && sonuc.durum === 'bekliyor') {
+  // 04.12.2026 — GVN2'den çıkan, TAMAMI cam/lens olan transferler de doğrudan teslim edilir
+  // (mağazalarda kabul bekleyip birikiyordu).
+  const gvn2CamLens = !anaDepodan
+    && input.kaynakLocationId === LOKASYON_ID_MAP.GVN2
+    && sonuc.success && sonuc.durum === 'bekliyor'
+    && await hepsiCamLens(input.kalemler);
+  if ((input.hemenKabul || anaDepodan || gvn2CamLens) && sonuc.success && sonuc.durum === 'bekliyor') {
     const kabul = await kabulEtTransfer({
       kabulPickingId: sonuc.kabulPickingId,
       transferRef: sonuc.transferRef,
@@ -507,8 +513,8 @@ export async function baslatTransfer(input: BaslatTransferInput): Promise<Baslat
     return {
       ...sonuc,
       success: true,
-      message: anaDepodan && !input.hemenKabul
-        ? 'Ana Depo transferi — doğrudan mağaza stoğuna teslim edildi (kabul gerekmez).'
+      message: (anaDepodan || gvn2CamLens) && !input.hemenKabul
+        ? `${anaDepodan ? 'Ana Depo' : 'GVN2 cam/lens'} transferi — doğrudan mağaza stoğuna teslim edildi (kabul gerekmez).`
         : 'Transfer başlatıldı ve otomatik kabul edildi.',
     };
   }
@@ -535,6 +541,22 @@ function parseTransferOrigin(origin?: string): {
 }
 
 /** İki adımlı transfer — hedef kabul */
+/** Kalemlerin TAMAMI OPTİK CAM (4) / LENS (5) kategorisi altında mı? Okunamazsa false. */
+const CAM_LENS_KOK_KATEGORILERI = [4, 5];
+async function hepsiCamLens(kalemler: Array<{ productId?: number; resolvedProductId?: number }>): Promise<boolean> {
+  try {
+    const ids = [...new Set(kalemler.map((k) => Number(k.resolvedProductId ?? k.productId)).filter((x) => Number.isFinite(x) && x > 0))];
+    if (!ids.length || kalemler.some((k) => !(Number(k.resolvedProductId ?? k.productId) > 0))) return false;
+    const say = await execute('product.product', 'search_count', [[
+      ['id', 'in', ids],
+      ['categ_id', 'child_of', CAM_LENS_KOK_KATEGORILERI],
+    ]], { context: { active_test: false } });
+    return Number(say) === ids.length;
+  } catch {
+    return false;
+  }
+}
+
 export async function kabulEtTransfer(input: KabulTransferInput): Promise<KabulTransferSonuc> {
   const pickingId = input.kabulPickingId;
   if (!Number.isFinite(pickingId) || pickingId <= 0) {
