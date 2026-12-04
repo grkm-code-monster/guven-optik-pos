@@ -475,6 +475,14 @@ async function mapMoveLinesToUrunler(moveLines: any[], companyId: number) {
     });
 }
 
+/** Odoo lokasyon id → şube kodu (GVN1, ANADEPO…); bilinmiyorsa null */
+function subeKoduLokasyondan(locId: number | null): string | null {
+    if (!locId) return null;
+    for (const [code, id] of Object.entries(odooLocations.LOKASYON_ID_MAP)) {
+        if (id === locId) return code;
+    }
+    return null;
+}
 async function mapPickingToTransfer(p: any, companyId: number) {
     const moveLineFields = [
         'id', 'product_id', 'lot_id', 'quantity', 'product_uom_id',
@@ -487,8 +495,25 @@ async function mapPickingToTransfer(p: any, companyId: number) {
         console.error('[transfer] stock.move.line:', odooErrMessage(err));
         moveLines = [];
     }
+    // 04.12.2026 — satır (move line) henüz yoksa ürünleri hareketlerden (stock.move) göster; "0 ürün" görünmesin
+    if (!moveLines.length) {
+        try {
+            const moves = (await odooService.execute('stock.move', 'search_read', [[['picking_id', '=', p.id]]], { fields: ['product_id', 'product_uom_qty'] }, companyId)) ?? [];
+            moveLines = moves.map((m: any) => ({ id: null, product_id: m.product_id, lot_id: false, quantity: m.product_uom_qty }));
+        }
+        catch (err) {
+            console.error('[transfer] stock.move:', odooErrMessage(err));
+        }
+    }
     const urunler = await mapMoveLinesToUrunler(moveLines, companyId);
+    // 04.12.2026 — okunur gönderen/alıcı: şirketler arası girişte kaynak "Partners/Vendors" görünür;
+    // gerçek şube origin içindeki src/dst'den okunur.
+    const originStr = String(p.origin ?? '');
+    const srcId = Number(originStr.match(/\|src:(\d+)/)?.[1]) || m2oId(p.location_id);
+    const dstId = Number(originStr.match(/\|dst:(\d+)/)?.[1]) || m2oId(p.location_dest_id);
     return {
+        kaynakSube: subeKoduLokasyondan(srcId),
+        hedefSube: subeKoduLokasyondan(dstId),
         transferId: p.id,
         transferRef: extractTransferRef(p),
         refNo: p.name,

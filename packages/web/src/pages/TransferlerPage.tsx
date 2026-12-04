@@ -20,7 +20,7 @@ export default function TransferlerPage() {
           className={altSekme === 'bekleyen' ? 'tab-active' : 'tab'}
           onClick={() => setAltSekme('bekleyen')}
         >
-          Bekleyen Transferler
+          Gelen &amp; Giden
         </button>
       </div>
 

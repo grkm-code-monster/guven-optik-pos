@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   getBekleyenTransferler,
   getGonderilenTransferler,
@@ -15,44 +15,71 @@ import { extractApiErrorMessage } from '../../utils/extractApiErrorMessage'
 import { transferHataMesaji } from '../../utils/transferError'
 import { downloadKutuCiktisiPdf } from '../../utils/kutuCiktisiPdf'
 
-const LOKASYONLAR = ['GVN1', 'GVN3', 'GVN4', 'GVN6', 'GVN8', 'GVN9', 'GVNP', 'GVN2', 'GVN7', 'GVN10', 'GUVENP2', 'ANADEPO', 'ETICARET', 'GVN5']
+// 04.12.2026 — Sadeleştirilmiş transfer ekranı: Kabul bekleyenler / Kabul edilenler / Gönderdiklerim,
+// tek tuşla ve toplu kabul, kodlar yerine okunur bilgiler.
 
-const transferTarihFmt = new Intl.DateTimeFormat('tr-TR', {
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-})
+const AKTIF_LOKASYONLAR = ['ANADEPO', 'GVN1', 'GVN2', 'GVN3', 'GVN6', 'GVN9', 'GUVENP2']
 
-function formatTransferTarih(value: string | null | undefined): string | null {
-  if (!value) return null
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return null
-  return transferTarihFmt.format(d)
+const SUBE_ADI: Record<string, string> = {
+  ANADEPO: 'Ana Depo',
+  GUVENP2: 'GUVENP2 (Panayır)',
+  ETICARET: 'E-Ticaret',
+}
+
+function subeAdi(kod: string | null | undefined, yedek?: string | null): string {
+  if (kod) return SUBE_ADI[kod] ?? kod
+  const y = String(yedek ?? '').split('/').pop()?.trim()
+  return y || 'Bilinmeyen yer'
+}
+
+const saatFmt = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' })
+const gunFmt = new Intl.DateTimeFormat('tr-TR', { day: '2-digit', month: '2-digit' })
+
+function tarihOkunur(value: string | null | undefined): string {
+  if (!value) return '—'
+  // Odoo tarihleri UTC ve "YYYY-MM-DD HH:MM:SS" biçiminde gelir
+  const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`)
+  if (Number.isNaN(d.getTime())) return '—'
+  const bugun = new Date()
+  const dun = new Date()
+  dun.setDate(bugun.getDate() - 1)
+  const ayniGun = (a: Date, b: Date) => a.toDateString() === b.toDateString()
+  if (ayniGun(d, bugun)) return `Bugün ${saatFmt.format(d)}`
+  if (ayniGun(d, dun)) return `Dün ${saatFmt.format(d)}`
+  return `${gunFmt.format(d)} ${saatFmt.format(d)}`
+}
+
+function gunFarki(value: string | null | undefined): number {
+  if (!value) return 0
+  const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`)
+  if (Number.isNaN(d.getTime())) return 0
+  return Math.floor((Date.now() - d.getTime()) / 86400000)
+}
+
+/** Aynı ürün birden fazla satırdaysa tek satırda "x2" olarak göster */
+function urunOzeti(urunler: any[]): { ad: string; adet: number }[] {
+  const m = new Map<string, number>()
+  for (const u of urunler ?? []) {
+    const ad = String(u.ad ?? 'Ürün')
+    m.set(ad, (m.get(ad) ?? 0) + (Number(u.beklenenAdet) || 1))
+  }
+  return [...m.entries()].map(([ad, adet]) => ({ ad, adet }))
+}
+
+function toplamAdet(urunler: any[]): number {
+  return (urunler ?? []).reduce((a, u) => a + (Number(u.beklenenAdet) || 1), 0)
 }
 
 function aksiyonRozet(label: string, row?: { durum: string; mesaj?: string | null }) {
-  if (!row) {
-    return (
-      <span key={label} style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: '#f3f4f6', color: '#9ca3af' }}>
-        {label} —
-      </span>
-    )
-  }
+  if (!row) return null
   const ok = row.durum === 'basarili'
   const skip = row.durum === 'atlandi'
   const bg = ok ? '#dcfce7' : skip ? '#fef3c7' : '#fee2e2'
   const color = ok ? '#166534' : skip ? '#92400e' : '#991b1b'
-  const icon = ok ? '✓' : skip ? '⏭' : '✗'
-  const title = row.mesaj ? `${label}: ${row.mesaj}` : label
   return (
-    <span
-      key={label}
-      title={title}
-      style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: bg, color }}
-    >
-      {label} {icon}
+    <span key={label} title={row.mesaj ? `${label}: ${row.mesaj}` : label}
+      style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: bg, color }}>
+      {label} {ok ? '✓' : skip ? '–' : '✗'}
     </span>
   )
 }
@@ -63,6 +90,8 @@ type Props = {
   showGonderilen?: boolean
 }
 
+type Sekme = 'bekleyen' | 'kabul' | 'giden'
+
 function readAdminUser(): { role?: string } | null {
   try {
     const raw = localStorage.getItem('admin-user')
@@ -70,6 +99,15 @@ function readAdminUser(): { role?: string } | null {
   } catch {
     return null
   }
+}
+
+const btnAna: CSSProperties = {
+  padding: '10px 18px', borderRadius: 10, border: 'none', cursor: 'pointer',
+  fontWeight: 800, fontSize: 14, background: '#16a34a', color: 'white', whiteSpace: 'nowrap',
+}
+const btnIkincil: CSSProperties = {
+  padding: '7px 12px', borderRadius: 8, border: '1px solid #e5e7eb', cursor: 'pointer',
+  fontWeight: 600, fontSize: 12, background: 'white', color: '#374151', whiteSpace: 'nowrap',
 }
 
 export default function BekleyenTransferler({
@@ -80,27 +118,28 @@ export default function BekleyenTransferler({
   const posUser = useAuthStore((s) => s.user)
   const adminUser = source === 'admin' ? readAdminUser() : null
   const user = posUser ?? adminUser
-
   const posBranchCode = useAuthStore((s) => s.user?.branchCode)
 
   const [aktifLokasyon, setAktifLokasyon] = useState(
     () => lokasyonProp ?? getAktifLokasyon(source === 'pos' ? posBranchCode : null),
   )
-  const [gorunum, setGorunum] = useState<'gelen' | 'giden'>('gelen')
-  const [gelenTransferler, setGelenTransferler] = useState<any[]>([])
-  const [gidenTransferler, setGidenTransferler] = useState<any[]>([])
+  const [sekme, setSekme] = useState<Sekme>('bekleyen')
+  const [gelen, setGelen] = useState<any[]>([])
+  const [giden, setGiden] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
-  const [acikId, setAcikId] = useState<string | null>(null)
-  const [sayimlar, setSayimlar] = useState<Record<string, number>>({})
-  const [sorunNot, setSorunNot] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [isleniyor, setIsleniyor] = useState<Record<string, boolean>>({})
+  const [topluOnay, setTopluOnay] = useState(false)
+  const [topluDurum, setTopluDurum] = useState<string | null>(null)
+  const [sorunAcikId, setSorunAcikId] = useState<string | null>(null)
+  const [sorunNot, setSorunNot] = useState('')
+  const [detayAcik, setDetayAcik] = useState<Record<string, boolean>>({})
   const [etiketAcik, setEtiketAcik] = useState(false)
   const [etiketUrunler, setEtiketUrunler] = useState<EtiketModalUrun[]>([])
   const [aksiyonOzet, setAksiyonOzet] = useState<Record<string, TransferAksiyonOzet>>({})
 
   const canAccept = user?.role === 'STORE_MANAGER' || user?.role === 'ADMIN'
-  const transferler = gorunum === 'gelen' ? gelenTransferler : gidenTransferler
 
   useEffect(() => {
     if (lokasyonProp) setAktifLokasyon(lokasyonProp)
@@ -110,34 +149,31 @@ export default function BekleyenTransferler({
   function yukle() {
     setLoading(true)
     setError(null)
+    setTopluOnay(false)
     Promise.all([
       getBekleyenTransferler(aktifLokasyon, source),
       showGonderilen ? getGonderilenTransferler(aktifLokasyon, source) : Promise.resolve([]),
     ])
-      .then(([gelen, giden]) => {
-        const gelenList = Array.isArray(gelen) ? gelen : []
-        const gidenList = Array.isArray(giden) ? giden : []
-        // Aynı transfer (transferId) her iki listede birden görünmesin — Gelen (kabul bekleyen) önceliklidir.
-        const gelenIdSet = new Set(gelenList.map((t: { transferId?: unknown }) => String(t.transferId)))
-        const gidenListTekil = gidenList.filter((t: { transferId?: unknown }) => !gelenIdSet.has(String(t.transferId)))
-        setGelenTransferler(gelenList)
-        setGidenTransferler(gidenListTekil)
-        const refs = [...gelenList, ...gidenListTekil]
-          .map((t: { transferRef?: string | null }) => t.transferRef)
-          .filter((r): r is string => Boolean(r))
-        if (refs.length) {
-          void getTransferAksiyonLogs(refs, source)
-            .then((data) => setAksiyonOzet(data.ozet ?? {}))
-            .catch(() => setAksiyonOzet({}))
-        } else {
-          setAksiyonOzet({})
+      .then(([g, d]) => {
+        const gelenList = Array.isArray(g) ? g : []
+        const gidenList = Array.isArray(d) ? d : []
+        const gelenIdSet = new Set(gelenList.map((t: any) => String(t.transferId)))
+        const gidenTekil = gidenList.filter((t: any) => !gelenIdSet.has(String(t.transferId)))
+        setGelen(gelenList)
+        setGiden(gidenTekil)
+        if (source === 'admin') {
+          const refs = [...gelenList, ...gidenTekil].map((t: any) => t.transferRef).filter(Boolean)
+          if (refs.length) {
+            void getTransferAksiyonLogs(refs, source)
+              .then((data) => setAksiyonOzet(data.ozet ?? {}))
+              .catch(() => setAksiyonOzet({}))
+          }
         }
       })
       .catch((e: unknown) => {
-        setGelenTransferler([])
-        setGidenTransferler([])
-        const msg = extractApiErrorMessage(e, 'Transferler yüklenemedi')
-        setError(`${msg}. Lütfen tekrar deneyin.`)
+        setGelen([])
+        setGiden([])
+        setError(`${extractApiErrorMessage(e, 'Transferler yüklenemedi')}. Yenile'ye basıp tekrar deneyin.`)
       })
       .finally(() => setLoading(false))
   }
@@ -146,95 +182,104 @@ export default function BekleyenTransferler({
     yukle()
   }, [aktifLokasyon, source, showGonderilen])
 
-  function detayAc(t: any) {
+  const bekleyenler = useMemo(
+    () => gelen.filter((t) => t.durum !== 'done' && t.durum !== 'cancel'),
+    [gelen],
+  )
+  const kabulEdilenler = useMemo(
+    () => gelen.filter((t) => t.durum === 'done')
+      .sort((a, b) => String(b.kabulTarihi ?? '').localeCompare(String(a.kabulTarihi ?? ''))),
+    [gelen],
+  )
+  const bekleyenUrunAdedi = useMemo(
+    () => bekleyenler.reduce((a, t) => a + toplamAdet(t.urunler), 0),
+    [bekleyenler],
+  )
+
+  function etiketleriHazirla(t: any): EtiketModalUrun[] {
+    return (t.urunler ?? []).map((u: any, i: number) => ({
+      key: `${t.transferId}-${i}`,
+      urunAdi: u.ad ?? 'Ürün',
+      seriNo: u.seriNo ?? u.lotNo ?? '',
+      fiyat: u.fiyat ?? 0,
+      barkod: u.barkod ?? null,
+      secili: u.etiketSecili !== false,
+      categAdi: u.categAdi,
+      renkVaryant: u.varyant ?? u.renkVaryant,
+      utsKodu: u.utsKodu ?? null,
+      utsKodlu: u.utsDurumu === 'ALINDI' || Boolean(u.utsKodu),
+      lotNo: u.lotNo ?? u.seriNo ?? null,
+      lokasyon: t.hedefSube ?? aktifLokasyon,
+    }))
+  }
+
+  /** Tek transferi kabul eder; hata mesajını döndürür (başarılıysa null) */
+  async function tekKabul(t: any): Promise<string | null> {
     const id = String(t.transferId)
-    setAcikId(acikId === id ? null : id)
-    const init: Record<string, number> = {}
-    ;(t.urunler ?? []).forEach((u: any, i: number) => {
-      init[`${id}-${i}`] = u.beklenenAdet ?? 1
-    })
-    setSayimlar(init)
-    setSorunNot('')
-    setError(null)
-    setSuccess(null)
-  }
-
-  function satirDurum(beklenen: number, sayilan: number) {
-    if (sayilan === beklenen) return 'Tamam'
-    if (sayilan < beklenen) return 'Eksik'
-    return 'Fazla'
-  }
-
-  function buildEtiketUrunleri(t: any, kabulSatirlari: any[]): EtiketModalUrun[] {
-    return kabulSatirlari
-      .filter((u) => (u.sayilanAdet ?? 0) > 0)
-      .map((u, i) => ({
-        key: `${t.transferId}-${i}`,
-        urunAdi: u.ad ?? 'Ürün',
-        seriNo: u.seriNo ?? u.lotNo ?? '',
-        fiyat: u.fiyat ?? 0,
-        barkod: u.barkod ?? null,
-        secili: u.etiketSecili !== false,
-        categAdi: u.categAdi,
-        renkVaryant: u.varyant ?? u.renkVaryant,
-        utsKodu: u.utsKodu ?? null,
-        utsKodlu: u.utsDurumu === 'ALINDI' || Boolean(u.utsKodu),
-        lotNo: u.lotNo ?? u.seriNo ?? null,
-        lokasyon: t.hedefLokasyon ?? t.hedef ?? null,
-      }))
+    setIsleniyor((p) => ({ ...p, [id]: true }))
+    try {
+      // sayimlar boş → gelen her şey eksiksiz kabul edilir (tek tuş)
+      const data = await kabulTransfer({ transferId: id, sayimlar: [] }, source)
+      if (data?.success) return null
+      return transferHataMesaji(data, 'Kabul edilemedi')
+    } catch (e: unknown) {
+      return extractApiErrorMessage(e, 'Kabul edilemedi')
+    } finally {
+      setIsleniyor((p) => ({ ...p, [id]: false }))
+    }
   }
 
   async function kabulEt(t: any) {
     setError(null)
     setSuccess(null)
-    try {
-      if (!user || (user.role !== 'STORE_MANAGER' && user.role !== 'ADMIN')) {
-        setError('Bu işlem için yetkiniz yok. Kabul işlemi için yöneticinizle görüşün.')
-        return
-      }
-      const list = (t.urunler ?? []).map((u: any, i: number) => ({
-        ...u,
-        sayilanAdet: sayimlar[`${t.transferId}-${i}`] ?? u.beklenenAdet,
-        durum: satirDurum(u.beklenenAdet ?? 1, sayimlar[`${t.transferId}-${i}`] ?? u.beklenenAdet ?? 1),
-      }))
-      const data = await kabulTransfer({ transferId: String(t.transferId), sayimlar: list }, source)
-      if (data?.success) {
-        setSuccess('Transfer kabul edildi.')
-        setAcikId(null)
-        yukle()
-        const etiketler = buildEtiketUrunleri(t, list)
-        if (etiketler.length) {
-          setEtiketUrunler(etiketler)
-          setEtiketAcik(true)
-        }
-      } else {
-        setError(transferHataMesaji(data, 'Kabul başarısız'))
-      }
-    } catch (e: unknown) {
-      setError(extractApiErrorMessage(e, 'Kabul başarısız'))
+    if (!canAccept) {
+      setError('Kabul işlemini mağaza müdürü yapabilir.')
+      return
     }
+    const hata = await tekKabul(t)
+    if (hata) {
+      setError(`Kabul edilemedi (${subeAdi(t.kaynakSube, t.gonderen)}, ${tarihOkunur(t.atanmaTarihi ?? t.tarih)}): ${hata}`)
+      return
+    }
+    setSuccess(`Kabul edildi: ${subeAdi(t.kaynakSube, t.gonderen)} — ${toplamAdet(t.urunler)} ürün stoğa girdi.`)
+    const etiketler = etiketleriHazirla(t)
+    if (etiketler.length) {
+      setEtiketUrunler(etiketler)
+      setEtiketAcik(true)
+    }
+    yukle()
   }
 
-  async function kutuCiktisiYazdir(t: any) {
-    try {
-      await downloadKutuCiktisiPdf({
-        refNo: t.refNo ?? String(t.transferId),
-        gonderen: t.gonderen,
-        alici: t.alici ?? aktifLokasyon,
-        personel: t.personel,
-        tarih: t.atanmaTarihi ?? t.tarih,
-        items: (t.urunler ?? []).map((u: any) => ({
-          ad: u.ad,
-          varyant: u.varyant,
-          seriNo: u.seriNo,
-          lotNo: u.lotNo,
-          barkod: u.barkod,
-          beklenenAdet: u.beklenenAdet,
-        })),
-      })
-    } catch (e: unknown) {
-      setError(extractApiErrorMessage(e, 'Kutu çıktısı oluşturulamadı'))
+  async function hepsiniKabulEt() {
+    setError(null)
+    setSuccess(null)
+    setTopluOnay(false)
+    if (!canAccept) {
+      setError('Kabul işlemini mağaza müdürü yapabilir.')
+      return
     }
+    const liste = [...bekleyenler]
+    const hatalar: string[] = []
+    const etiketler: EtiketModalUrun[] = []
+    let tamam = 0
+    for (let i = 0; i < liste.length; i++) {
+      const t = liste[i]
+      setTopluDurum(`Kabul ediliyor: ${i + 1} / ${liste.length}`)
+      const hata = await tekKabul(t)
+      if (hata) hatalar.push(`${subeAdi(t.kaynakSube, t.gonderen)} (${tarihOkunur(t.atanmaTarihi ?? t.tarih)}): ${hata}`)
+      else {
+        tamam++
+        etiketler.push(...etiketleriHazirla(t))
+      }
+    }
+    setTopluDurum(null)
+    if (tamam) setSuccess(`${tamam} transfer kabul edildi, ürünler stoğa girdi.`)
+    if (hatalar.length) setError(`${hatalar.length} transfer kabul edilemedi:\n${hatalar.join('\n')}`)
+    if (etiketler.length) {
+      setEtiketUrunler(etiketler)
+      setEtiketAcik(true)
+    }
+    yukle()
   }
 
   async function sorunBildir(t: any) {
@@ -242,8 +287,9 @@ export default function BekleyenTransferler({
     try {
       const data = await sorunTransfer({ transferId: String(t.transferId), not: sorunNot }, source)
       if (data?.success) {
-        setSuccess('Sorun kaydedildi.')
-        setAcikId(null)
+        setSuccess('Sorun kaydedildi, yönetici görecek.')
+        setSorunAcikId(null)
+        setSorunNot('')
         yukle()
       } else {
         setError(transferHataMesaji(data, 'Sorun kaydedilemedi'))
@@ -253,187 +299,181 @@ export default function BekleyenTransferler({
     }
   }
 
-  const baslik = useMemo(() => {
-    if (gorunum === 'gelen') return 'Gelen Transferler (Kabul Bekliyor)'
-    return 'Giden Transferler (Yolda)'
-  }, [gorunum])
+  async function kutuCiktisiYazdir(t: any) {
+    try {
+      await downloadKutuCiktisiPdf({
+        refNo: t.refNo ?? String(t.transferId),
+        gonderen: subeAdi(t.kaynakSube, t.gonderen),
+        alici: subeAdi(t.hedefSube, t.alici ?? aktifLokasyon),
+        personel: t.personel,
+        tarih: t.atanmaTarihi ?? t.tarih,
+        items: (t.urunler ?? []).map((u: any) => ({
+          ad: u.ad, varyant: u.varyant, seriNo: u.seriNo, lotNo: u.lotNo, barkod: u.barkod, beklenenAdet: u.beklenenAdet,
+        })),
+      })
+    } catch (e: unknown) {
+      setError(extractApiErrorMessage(e, 'Kutu çıktısı oluşturulamadı'))
+    }
+  }
+
+  function kart(t: any, tur: Sekme) {
+    const id = String(t.transferId)
+    const ozet = urunOzeti(t.urunler)
+    const adet = toplamAdet(t.urunler)
+    const acik = detayAcik[id] || ozet.length <= 4
+    const gorunen = acik ? ozet : ozet.slice(0, 3)
+    const bekleyenGun = tur === 'bekleyen' ? gunFarki(t.atanmaTarihi ?? t.tarih) : 0
+    const yon = tur === 'giden' ? 'Kime' : 'Kimden'
+    const yer = tur === 'giden' ? subeAdi(t.hedefSube, t.alici) : subeAdi(t.kaynakSube, t.gonderen)
+    const personel = t.personel && t.personel !== 'Bilinmiyor' ? ` · Gönderen: ${t.personel}` : ''
+    return (
+      <div key={id} style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 12, padding: '14px 16px', marginBottom: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 800, fontSize: 15, color: '#111827' }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af', marginRight: 6 }}>{yon}</span>
+              {yer} · {adet} ürün
+            </div>
+            <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+              {tur === 'kabul'
+                ? `Kabul: ${tarihOkunur(t.kabulTarihi)} · Gönderim: ${tarihOkunur(t.atanmaTarihi ?? t.tarih)}`
+                : `${tarihOkunur(t.atanmaTarihi ?? t.tarih)}${personel}`}
+            </div>
+            {bekleyenGun >= 2 ? (
+              <div style={{ display: 'inline-block', marginTop: 6, fontSize: 11, fontWeight: 700, color: '#9a3412', background: '#ffedd5', borderRadius: 6, padding: '2px 8px' }}>
+                {bekleyenGun} gündür kabul bekliyor
+              </div>
+            ) : null}
+            {tur === 'giden' ? (
+              <div style={{ display: 'inline-block', marginTop: 6, fontSize: 11, fontWeight: 700, borderRadius: 6, padding: '2px 8px',
+                color: t.durum === 'done' ? '#166534' : '#1e40af', background: t.durum === 'done' ? '#dcfce7' : '#dbeafe' }}>
+                {t.durum === 'done' ? 'Gönderildi' : 'Yolda — karşı mağazanın kabulü bekleniyor'}
+              </div>
+            ) : null}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {tur === 'bekleyen' && canAccept ? (
+              <button type="button" style={{ ...btnAna, opacity: isleniyor[id] ? 0.6 : 1 }}
+                disabled={Boolean(isleniyor[id]) || Boolean(topluDurum)} onClick={() => void kabulEt(t)}>
+                {isleniyor[id] ? 'Kabul ediliyor…' : 'Kabul et'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div style={{ marginTop: 10, fontSize: 13, color: '#374151', lineHeight: 1.7 }}>
+          {gorunen.map((u) => (
+            <div key={u.ad}>• {u.ad}{u.adet > 1 ? <b> × {u.adet}</b> : null}</div>
+          ))}
+          {!acik ? (
+            <button type="button" onClick={() => setDetayAcik((p) => ({ ...p, [id]: true }))}
+              style={{ border: 'none', background: 'none', color: '#2563eb', cursor: 'pointer', padding: 0, fontSize: 12, fontWeight: 600 }}>
+              + {ozet.length - 3} ürün daha
+            </button>
+          ) : null}
+          {ozet.length === 0 ? <div style={{ color: '#9ca3af' }}>Ürün bilgisi okunamadı</div> : null}
+        </div>
+
+        <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button type="button" style={btnIkincil} onClick={() => void kutuCiktisiYazdir(t)}>📦 Kutu çıktısı</button>
+          {tur === 'bekleyen' && canAccept ? (
+            <button type="button" style={btnIkincil}
+              onClick={() => { setSorunAcikId(sorunAcikId === id ? null : id); setSorunNot('') }}>
+              Sorun bildir
+            </button>
+          ) : null}
+          {source === 'admin' && t.transferRef ? (
+            <span style={{ display: 'inline-flex', gap: 4, marginLeft: 'auto' }}>
+              {aksiyonRozet('e-Fat', aksiyonOzet[t.transferRef]?.EFATURA)}
+              {aksiyonRozet('e-İrs', aksiyonOzet[t.transferRef]?.EIRSALIYE)}
+              {aksiyonRozet('UTS', aksiyonOzet[t.transferRef]?.UTS_VERME ?? aksiyonOzet[t.transferRef]?.UTS_ALMA)}
+              <span style={{ fontSize: 10, color: '#9ca3af' }}>{t.refNo}</span>
+            </span>
+          ) : null}
+        </div>
+
+        {sorunAcikId === id ? (
+          <div style={{ marginTop: 10 }}>
+            <textarea value={sorunNot} onChange={(e) => setSorunNot(e.target.value)} rows={2}
+              placeholder="Ne sorun var? Örnek: 2 ürün gelmedi, 1 ürün kırık."
+              style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #e5e7eb', fontSize: 13 }} />
+            <button type="button" style={{ ...btnIkincil, marginTop: 6, borderColor: '#f59e0b', color: '#92400e' }}
+              disabled={!sorunNot.trim()} onClick={() => void sorunBildir(t)}>
+              Sorunu gönder
+            </button>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  const sekmeBtn = (k: Sekme, etiket: string) => (
+    <button type="button" key={k} onClick={() => { setSekme(k); setTopluOnay(false) }}
+      style={{
+        padding: '9px 16px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 13,
+        background: sekme === k ? '#1a1a2e' : '#f3f4f6', color: sekme === k ? 'white' : '#374151',
+      }}>
+      {etiket}
+    </button>
+  )
+
+  const liste = sekme === 'bekleyen' ? bekleyenler : sekme === 'kabul' ? kabulEdilenler : giden
+  const bosMesaj = sekme === 'bekleyen'
+    ? 'Kabul bekleyen transfer yok.'
+    : sekme === 'kabul' ? 'Son 14 günde kabul edilen transfer yok.' : 'Son 14 günde gönderilen transfer yok.'
 
   return (
-    <div style={{ backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: 12, padding: 16 }}>
+    <div style={{ backgroundColor: '#fafafa', border: '1px solid #e5e7eb', borderRadius: 12, padding: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ fontWeight: 900, fontSize: 16 }}>{baslik}</div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {sekmeBtn('bekleyen', `Kabul bekleyenler (${bekleyenler.length})`)}
+          {sekmeBtn('kabul', 'Kabul edilenler')}
+          {showGonderilen ? sekmeBtn('giden', 'Gönderdiklerim') : null}
+        </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {source === 'admin' ? (
-            <select
-              value={aktifLokasyon}
-              onChange={(e) => setAktifLokasyon(e.target.value)}
-              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid #e5e7eb', fontSize: 12 }}
-            >
-              {LOKASYONLAR.map((l) => <option key={l} value={l}>{l}</option>)}
+            <select value={aktifLokasyon} onChange={(e) => setAktifLokasyon(e.target.value)}
+              style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #e5e7eb', fontSize: 13 }}>
+              {AKTIF_LOKASYONLAR.map((l) => <option key={l} value={l}>{subeAdi(l)}</option>)}
             </select>
           ) : (
-            <div style={{ fontSize: 12, color: '#6b7280' }}>Lokasyon: {aktifLokasyon}</div>
+            <div style={{ fontSize: 13, color: '#6b7280', fontWeight: 600 }}>{subeAdi(aktifLokasyon)}</div>
           )}
-          <button type="button" onClick={yukle} style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid #e5e7eb', fontSize: 12, cursor: 'pointer' }}>
-            Yenile
-          </button>
+          <button type="button" onClick={yukle} style={btnIkincil}>Yenile</button>
         </div>
       </div>
 
-      {showGonderilen ? (
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <button
-            type="button"
-            onClick={() => setGorunum('gelen')}
-            style={{
-              padding: '8px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: 12,
-              backgroundColor: gorunum === 'gelen' ? '#1a1a2e' : '#f3f4f6',
-              color: gorunum === 'gelen' ? 'white' : '#374151',
-            }}
-          >
-            Gelen ({gelenTransferler.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setGorunum('giden')}
-            style={{
-              padding: '8px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: 12,
-              backgroundColor: gorunum === 'giden' ? '#1a1a2e' : '#f3f4f6',
-              color: gorunum === 'giden' ? 'white' : '#374151',
-            }}
-          >
-            Giden ({gidenTransferler.length})
-          </button>
-        </div>
-      ) : null}
-
-      {error ? <div style={{ color: '#ef4444', fontSize: 13, marginBottom: 8 }}>{error}</div> : null}
-      {success ? <div style={{ color: '#166534', fontSize: 13, marginBottom: 8 }}>{success}</div> : null}
-
-      {loading ? <div style={{ fontSize: 13, color: '#6b7280' }}>Yükleniyor...</div> : null}
-
-      {!loading && transferler.length === 0 ? (
-        <div style={{ fontSize: 13, color: '#6b7280' }}>
-          {gorunum === 'gelen' ? 'Bekleyen gelen transfer yok.' : 'Bekleyen giden transfer yok.'}
-        </div>
-      ) : null}
-
-      {transferler.map((t) => {
-        const tamamlandi = t.durum === 'done'
-        const atanma = formatTransferTarih(t.atanmaTarihi ?? t.tarih)
-        const kabul = tamamlandi ? formatTransferTarih(t.kabulTarihi) : null
-        return (
-        <div key={t.transferId} style={{ marginBottom: 10 }}>
-          <div className="transfer-kart">
-            <div>
-              <div className="transfer-kart-baslik">{t.refNo ?? t.transferId}</div>
-              <div className="transfer-kart-meta">
-                <div>Atandı: {atanma ?? '—'}</div>
-                <div>Kabul: {kabul ?? 'Bekliyor'}</div>
-                <div>
-                  {t.gonderen} → {t.alici ?? aktifLokasyon} · {t.personel} · {(t.urunler ?? []).length} ürün
-                  {t.durum ? ` · ${tamamlandi ? 'tamamlandı' : t.durum}` : ''}
-                </div>
-                {t.transferRef ? (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
-                    {aksiyonRozet('e-Fat', aksiyonOzet[t.transferRef]?.EFATURA)}
-                    {aksiyonRozet('e-İrs', aksiyonOzet[t.transferRef]?.EIRSALIYE)}
-                    {aksiyonRozet('UTS', aksiyonOzet[t.transferRef]?.UTS_VERME ?? aksiyonOzet[t.transferRef]?.UTS_ALMA)}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                className="btn-detay"
-                onClick={() => void kutuCiktisiYazdir(t)}
-                title="Kutuda ne var — lojistik için sevkiyat listesi PDF"
-              >
-                📦 Kutu Çıktısı
-              </button>
-              <button type="button" className="btn-detay" onClick={() => detayAc(t)}>
-                Detay
-              </button>
-            </div>
+      {sekme === 'bekleyen' && bekleyenler.length > 0 ? (
+        <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 12, padding: '12px 16px', marginBottom: 12,
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 14, color: '#111827' }}>
+            <b>{bekleyenler.length}</b> transfer, toplam <b>{bekleyenUrunAdedi}</b> ürün mağazanıza gelmeyi bekliyor.
+            {!canAccept ? <div style={{ fontSize: 12, color: '#9a3412', marginTop: 4 }}>Kabul işlemini mağaza müdürü yapabilir.</div> : null}
           </div>
-
-          {acikId === String(t.transferId) ? (
-            <div style={{ border: '1px solid #e5e7eb', borderRadius: 8, padding: 12, marginTop: 8 }}>
-              {gorunum === 'gelen' && !canAccept ? (
-                <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, background: '#fff7ed', border: '1px solid #fed7aa', color: '#9a3412', fontSize: 12, fontWeight: 700 }}>
-                  Kabul/Red işlemleri sadece mağaza müdürü veya admin tarafından yapılabilir. Lütfen yöneticinizle görüşün.
-                </div>
-              ) : null}
-              {(t.urunler ?? []).map((u: any, i: number) => {
-                const key = `${t.transferId}-${i}`
-                const beklenen = u.beklenenAdet ?? 1
-                const sayilan = sayimlar[key] ?? beklenen
-                const durum = satirDurum(beklenen, sayilan)
-                return (
-                  <div
-                    key={key}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: gorunum === 'gelen' ? '1fr 80px 80px 70px' : '1fr 80px',
-                      gap: 8,
-                      alignItems: 'center',
-                      padding: '8px 0',
-                      borderBottom: '1px solid #f3f4f6',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 13 }}>{u.ad}</div>
-                      <div style={{ fontSize: 12, color: '#6b7280' }}>
-                        {u.varyant} · Seri: {u.seriNo ?? u.lotNo ?? '—'}
-                        {u.fiyat != null ? ` · ${Number(u.fiyat).toLocaleString('tr-TR')} ₺` : ''}
-                      </div>
-                      {u.utsDurumu ? <span className={u.utsDurumu === 'ALINDI' ? 'uts-ok' : 'uts-wait'}>{u.utsDurumu}</span> : null}
-                    </div>
-                    <div style={{ fontSize: 12 }}>Beklenen: {beklenen}</div>
-                    {gorunum === 'gelen' ? (
-                      <>
-                        <input
-                          type="number"
-                          min={0}
-                          value={sayilan}
-                          disabled={!canAccept}
-                          onChange={(e) =>
-                            setSayimlar((prev) => ({ ...prev, [key]: Math.max(0, Number(e.target.value) || 0) }))
-                          }
-                          style={{ padding: '6px', borderRadius: 6, border: '1px solid #e5e7eb', width: '100%' }}
-                        />
-                        <div style={{ fontSize: 12, fontWeight: 800 }}>{durum}</div>
-                      </>
-                    ) : null}
-                  </div>
-                )
-              })}
-
-              {gorunum === 'gelen' && canAccept && !tamamlandi ? (
-                <>
-                  <textarea
-                    value={sorunNot}
-                    onChange={(e) => setSorunNot(e.target.value)}
-                    placeholder="Sorun notu (opsiyonel)"
-                    rows={2}
-                    style={{ width: '100%', marginTop: 10, padding: 8, borderRadius: 8, border: '1px solid #e5e7eb' }}
-                  />
-                  <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                    <button type="button" className="btn-kabul" onClick={() => void kabulEt(t)}>
-                      Kabul Et
-                    </button>
-                    <button type="button" className="btn-detay" onClick={() => void sorunBildir(t)}>
-                      Sorun Bildir
-                    </button>
-                  </div>
-                </>
-              ) : null}
-            </div>
+          {canAccept ? (
+            topluDurum ? (
+              <div style={{ fontWeight: 800, color: '#166534' }}>{topluDurum}</div>
+            ) : topluOnay ? (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, color: '#374151' }}>Hepsi mağazaya ulaştı mı?</span>
+                <button type="button" style={btnAna} onClick={() => void hepsiniKabulEt()}>
+                  Evet, {bekleyenler.length} transferi kabul et
+                </button>
+                <button type="button" style={btnIkincil} onClick={() => setTopluOnay(false)}>Vazgeç</button>
+              </div>
+            ) : (
+              <button type="button" style={btnAna} onClick={() => setTopluOnay(true)}>✓ Hepsini kabul et</button>
+            )
           ) : null}
         </div>
-        )
-      })}
+      ) : null}
+
+      {error ? <div style={{ color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, padding: '8px 12px', fontSize: 13, marginBottom: 10, whiteSpace: 'pre-line' }}>{error}</div> : null}
+      {success ? <div style={{ color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: '8px 12px', fontSize: 13, marginBottom: 10 }}>{success}</div> : null}
+      {loading ? <div style={{ fontSize: 13, color: '#6b7280', marginBottom: 8 }}>Yükleniyor…</div> : null}
+      {!loading && liste.length === 0 ? <div style={{ fontSize: 14, color: '#6b7280', padding: '16px 4px' }}>{bosMesaj}</div> : null}
+
+      {liste.map((t) => kart(t, sekme))}
 
       <EtiketBasModal
         acik={etiketAcik}
