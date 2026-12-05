@@ -24,10 +24,23 @@ function hizliSorularFor(yol: string): string[] {
   return ['Satış nasıl yapılır?', 'Transfer nasıl kabul edilir?', 'Vardiya nasıl açılır?', 'Açık hesap tahsilatı nasıl girilir?']
 }
 
+/** **kalın** yazıları kalın göster (basit markdown) */
+function Bicimli({ metin }: { metin: string }) {
+  const parcalar = metin.split(/(\*\*[^*]+\*\*)/g)
+  return (
+    <>
+      {parcalar.map((p, i) =>
+        p.startsWith('**') && p.endsWith('**') && p.length > 4 ? <strong key={i}>{p.slice(2, -2)}</strong> : <span key={i}>{p}</span>,
+      )}
+    </>
+  )
+}
+
 function chatApi() {
   const token = useAuthStore.getState().token || localStorage.getItem('admin-token')
   return axios.create({
     baseURL: '/api',
+    timeout: 58000,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
 }
@@ -80,8 +93,17 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
       } else {
         setMesajlar((m) => [...m, { role: 'assistant', content: `⚠️ ${data.hata}` }])
       }
-    } catch {
-      setMesajlar((m) => [...m, { role: 'assistant', content: '⚠️ Bağlantı hatası, tekrar dene.' }])
+    } catch (e: unknown) {
+      const gec = axios.isAxiosError(e) && (e.code === 'ECONNABORTED' || e.response?.status === 504)
+      setMesajlar((m) => [
+        ...m,
+        {
+          role: 'assistant',
+          content: gec
+            ? '⚠️ Asistan çok geç cevap verdi (yapay zekâ servisi yoğun). Birazdan tekrar sorun.'
+            : '⚠️ Bağlantı hatası, tekrar dene.',
+        },
+      ])
     } finally {
       setYukluyor(false)
     }
@@ -132,7 +154,7 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
                   : 'bg-gray-100 text-gray-800 rounded-bl-none'
               }`}
             >
-              {m.content}
+              {m.role === 'assistant' ? <Bicimli metin={m.content} /> : m.content}
               {m.role === 'assistant' && m.mesajId ? (
                 <div className="mt-1 flex items-center gap-2 text-xs text-gray-400">
                   {m.puan ? (

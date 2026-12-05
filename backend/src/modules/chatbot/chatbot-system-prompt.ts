@@ -51,7 +51,11 @@ export function systemPromptOlustur(userRole: string, userBranch?: string, yol =
 export const CHATBOT_CONFIG = {
   // Ücretsiz katmandaki Gemini modelleri — sırayla denenir. İlki "yoğun" (503/429) ya da
   // kullanımdan kalkmış (404) ise bir sonrakine geçilir.
-  modeller: ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+  // 05.12.2026: Hız için önce "flash-lite" modelleri (düşünme adımı yok, hızlı cevap).
+  modeller: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash'],
+  // Tek istek için en fazla süre ve tüm denemeler için toplam süre (nginx 60 sn'de keser)
+  istekZamanAsimiMs: 20000,
+  toplamSureMs: 45000,
   maxTokens: 1200,
   // Kişi başı GÜNLÜK mesaj hakkı (yönetici sınırsız)
   gunlukLimit: 60,

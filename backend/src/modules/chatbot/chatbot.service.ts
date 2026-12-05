@@ -58,8 +58,11 @@ async function geminiCagir(
   contents: GeminiContent[],
 ): Promise<{ yanit?: string; hata?: string; model?: string }> {
   let sonHata = '';
+  const baslangic = Date.now();
   for (const model of CHATBOT_CONFIG.modeller) {
     for (let deneme = 0; deneme < 2; deneme++) {
+      const kalanSure = CHATBOT_CONFIG.toplamSureMs - (Date.now() - baslangic);
+      if (kalanSure < 3000) return { hata: sonHata || 'zaman aşımı' };
       try {
         const res = await fetch(`${GEMINI_API_URL}/${model}:generateContent?key=${apiKey}`, {
           method: 'POST',
@@ -69,12 +72,15 @@ async function geminiCagir(
             contents,
             generationConfig: { maxOutputTokens: CHATBOT_CONFIG.maxTokens, temperature: 0.2 },
           }),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(Math.min(CHATBOT_CONFIG.istekZamanAsimiMs, kalanSure)),
         });
         const data: any = await res.json().catch(() => ({}));
         if (res.ok) {
           const yanit: string = data?.candidates?.[0]?.content?.parts?.map((p: GeminiPart) => p.text).join('') ?? '';
-          if (yanit.trim()) return { yanit, model };
+          if (yanit.trim()) {
+            console.log(`[chatbot] ${model} ${Date.now() - baslangic} ms`);
+            return { yanit, model };
+          }
           sonHata = `boş yanıt (${data?.candidates?.[0]?.finishReason ?? '-'})`;
           break; // boş yanıtta aynı modeli tekrar deneme, sonrakine geç
         }
@@ -85,6 +91,8 @@ async function geminiCagir(
         await bekle(deneme === 0 ? 1200 : 0);
       } catch (err) {
         sonHata = err instanceof Error ? err.message : String(err);
+        // Zaman aşımında aynı modeli tekrar bekleme; sıradaki modele geç
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) break;
         await bekle(deneme === 0 ? 800 : 0);
       }
     }
