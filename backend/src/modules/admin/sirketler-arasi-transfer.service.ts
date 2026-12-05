@@ -942,6 +942,17 @@ export async function kabulSirketlerArasiTransfer(input: {
       }
     }
 
+    // 05.12.2026 — eksik ürünlü girişte Odoo kabul etmez (state=assigned kalır); anlaşılır mesaj ver
+    const inMoves = (await execute('stock.move', 'search_read', [[['picking_id', '=', hedefPickingId]]], {
+      fields: ['product_id', 'product_uom_qty', 'quantity'],
+    }, hedefSirketId)) as Array<{ product_id: [number, string]; product_uom_qty: number; quantity: number }>;
+    const eksikler = (inMoves ?? []).filter((m) => Number(m.quantity) < Number(m.product_uom_qty));
+    if (eksikler.length) {
+      const detay = eksikler
+        .map((m) => `${String(m.product_id?.[1] ?? 'Ürün')}: ${Number(m.product_uom_qty)} isteniyor, ${Number(m.quantity)} hazır`)
+        .join('; ');
+      throw new Error(`Bu transferde eksik ürün var (${detay}). Kabul edilemedi — yöneticiye bildirin.`);
+    }
     await execute('stock.picking', 'button_validate', [[hedefPickingId]], {}, hedefSirketId);
     const inPickData = await execute(
       'stock.picking',
