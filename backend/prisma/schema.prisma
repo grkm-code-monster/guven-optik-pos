@@ -1585,6 +1585,24 @@ model ChatbotKullanim {
   updatedAt      DateTime @updatedAt
 }
 
+/// 05.12.2026 — Güven Asistan soru/cevap kaydı ve geri bildirim (puan: 1 👍, -1 👎, 0 kılavuzda bilgi yok, null puanlanmadı)
+model ChatbotGeriBildirim {
+  id        String   @id @default(cuid())
+  userId    String
+  rol       String
+  sube      String?
+  sayfa     String
+  soru      String   @db.Text
+  yanit     String   @db.Text
+  model     String?
+  puan      Int?
+  not       String?  @db.Text
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([puan])
+}
+
 model FiyatDegisiklikBildirimi {
   id                  String    @id @default(cuid())
   urunId              Int       // Odoo product.template id

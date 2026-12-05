@@ -2,61 +2,40 @@ import { Role } from '@prisma/client';
 import { prisma } from '../../database/prisma';
 import { CHATBOT_CONFIG, systemPromptOlustur } from './chatbot-system-prompt';
 
-// NOT (15.10.2026): Daha önce Anthropic (Claude) API kullanılıyordu, ancak
-// ücretli (minimum $5 bakiye) olduğu için ücretsiz katmanı olan Google Gemini'ye
-// geçildi. Ayrı bir SDK paketi eklemek yerine (deploy sırasında "npm install
-// eksik kaldı" gibi ek bir hata kaynağı olmasın diye) doğrudan Gemini REST
-// API'sine fetch ile istek atıyoruz — bağımlılık yok, sadece GEMINI_API_KEY
-// ortam değişkeni gerekiyor. Key'i https://aistudio.google.com/apikey adresinden
-// ücretsiz (kredi kartı istemeden) almak mümkün.
+// Google Gemini REST API (ücretsiz katman) — SDK yok, sadece GEMINI_API_KEY gerekir.
+// 05.12.2026: "This model is currently experiencing high demand" hatası sık geldiği için
+// birden fazla model sırayla denenir (CHATBOT_CONFIG.modeller) ve her model 1 kez yeniden denenir.
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+function bugunBasi(): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
 
 export async function kullanimiKontrolEt(
   userId: string,
   role?: Role,
-): Promise<{
-  kullanabilir: boolean;
-  kalanHak: number;
-  toplamKullanim: number;
-  yenilemeTarihi?: Date;
-}> {
-  if (role === Role.ADMIN) {
-    return {
-      kullanabilir: true,
-      kalanHak: CHATBOT_CONFIG.limitPerUser,
-      toplamKullanim: 0,
-    };
-  }
+): Promise<{ kullanabilir: boolean; kalanHak: number; toplamKullanim: number; yenilemeTarihi?: Date }> {
+  const limit = CHATBOT_CONFIG.gunlukLimit;
+  if (role === Role.ADMIN) return { kullanabilir: true, kalanHak: limit, toplamKullanim: 0 };
 
-  const kayit = await prisma.chatbotKullanim.findUnique({
-    where: { userId },
-  });
+  const kayit = await prisma.chatbotKullanim.findUnique({ where: { userId } });
+  if (!kayit) return { kullanabilir: true, kalanHak: limit, toplamKullanim: 0 };
 
-  if (!kayit) {
-    return { kullanabilir: true, kalanHak: CHATBOT_CONFIG.limitPerUser, toplamKullanim: 0 };
-  }
-
-  const birYilOnce = new Date();
-  birYilOnce.setMonth(birYilOnce.getMonth() - CHATBOT_CONFIG.limitResetMonths);
-
-  if (kayit.ilkKullanimAt < birYilOnce) {
+  // Günlük hak: kayıt bugünden önce başladıysa sıfırla
+  if (kayit.ilkKullanimAt < bugunBasi()) {
     await prisma.chatbotKullanim.update({
       where: { userId },
       data: { kullanimSayisi: 0, ilkKullanimAt: new Date() },
     });
-    return { kullanabilir: true, kalanHak: CHATBOT_CONFIG.limitPerUser, toplamKullanim: 0 };
+    return { kullanabilir: true, kalanHak: limit, toplamKullanim: 0 };
   }
 
-  const kalan = CHATBOT_CONFIG.limitPerUser - kayit.kullanimSayisi;
-  const yenilemeTarihi = new Date(kayit.ilkKullanimAt);
-  yenilemeTarihi.setMonth(yenilemeTarihi.getMonth() + CHATBOT_CONFIG.limitResetMonths);
-
-  return {
-    kullanabilir: kalan > 0,
-    kalanHak: Math.max(0, kalan),
-    toplamKullanim: kayit.kullanimSayisi,
-    yenilemeTarihi,
-  };
+  const kalan = limit - kayit.kullanimSayisi;
+  const yarin = bugunBasi();
+  yarin.setDate(yarin.getDate() + 1);
+  return { kullanabilir: kalan > 0, kalanHak: Math.max(0, kalan), toplamKullanim: kayit.kullanimSayisi, yenilemeTarihi: yarin };
 }
 
 async function kullanimiArtir(userId: string) {
@@ -67,12 +46,50 @@ async function kullanimiArtir(userId: string) {
   });
 }
 
-interface GeminiPart {
-  text: string;
-}
-interface GeminiContent {
-  role: 'user' | 'model';
-  parts: GeminiPart[];
+interface GeminiPart { text: string }
+interface GeminiContent { role: 'user' | 'model'; parts: GeminiPart[] }
+
+const bekle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Modelleri sırayla dener; yoğunluk/geçici hatada sonrakine geçer */
+async function geminiCagir(
+  apiKey: string,
+  systemText: string,
+  contents: GeminiContent[],
+): Promise<{ yanit?: string; hata?: string; model?: string }> {
+  let sonHata = '';
+  for (const model of CHATBOT_CONFIG.modeller) {
+    for (let deneme = 0; deneme < 2; deneme++) {
+      try {
+        const res = await fetch(`${GEMINI_API_URL}/${model}:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemText }] },
+            contents,
+            generationConfig: { maxOutputTokens: CHATBOT_CONFIG.maxTokens, temperature: 0.2 },
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const yanit: string = data?.candidates?.[0]?.content?.parts?.map((p: GeminiPart) => p.text).join('') ?? '';
+          if (yanit.trim()) return { yanit, model };
+          sonHata = `boş yanıt (${data?.candidates?.[0]?.finishReason ?? '-'})`;
+          break; // boş yanıtta aynı modeli tekrar deneme, sonrakine geç
+        }
+        sonHata = data?.error?.message ?? `HTTP ${res.status}`;
+        // 404/400: model yok ya da istek hatalı → sonraki modele geç
+        if (res.status === 404 || res.status === 400 || res.status === 403) break;
+        // 429/500/503: yoğunluk → kısa bekleyip bir kez daha, sonra sonraki model
+        await bekle(deneme === 0 ? 1200 : 0);
+      } catch (err) {
+        sonHata = err instanceof Error ? err.message : String(err);
+        await bekle(deneme === 0 ? 800 : 0);
+      }
+    }
+  }
+  return { hata: sonHata };
 }
 
 export async function mesajGonder(
@@ -81,98 +98,72 @@ export async function mesajGonder(
   userBranch: string,
   mesaj: string,
   gecmisMesajlar: { role: 'user' | 'assistant'; content: string }[] = [],
-): Promise<{
-  basarili: boolean;
-  yanit?: string;
-  kalanHak?: number;
-  hata?: string;
-}> {
+  yol = '/',
+): Promise<{ basarili: boolean; yanit?: string; kalanHak?: number; hata?: string; mesajId?: string }> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return { basarili: false, hata: 'Chatbot yapılandırması eksik (GEMINI_API_KEY).' };
-  }
+  if (!apiKey) return { basarili: false, hata: 'Asistan ayarı eksik (GEMINI_API_KEY). Yöneticiye bildirin.' };
 
   const kullanim = await kullanimiKontrolEt(userId, userRole as Role);
   if (!kullanim.kullanabilir) {
-    const tarih = kullanim.yenilemeTarihi?.toLocaleDateString('tr-TR');
-    return {
-      basarili: false,
-      hata: `Mesaj limitiniz doldu (${CHATBOT_CONFIG.limitPerUser} mesaj). ${tarih} tarihinde yenilenecek.`,
-    };
+    return { basarili: false, hata: `Bugünkü mesaj hakkınız doldu (${CHATBOT_CONFIG.gunlukLimit} mesaj). Yarın yenilenecek.` };
   }
 
+  const contents: GeminiContent[] = [
+    ...gecmisMesajlar
+      .filter((m) => m?.content && !String(m.content).startsWith('⚠️'))
+      .slice(-10)
+      .map((m) => ({ role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model', parts: [{ text: String(m.content) }] })),
+    { role: 'user', parts: [{ text: mesaj }] },
+  ];
+  // Gemini ilk mesajın "user" olmasını ister
+  while (contents.length && contents[0].role !== 'user') contents.shift();
+
+  const sonuc = await geminiCagir(apiKey, systemPromptOlustur(userRole, userBranch, yol), contents);
+  if (!sonuc.yanit) {
+    return { basarili: false, hata: `Asistan şu an yanıt veremedi, lütfen birazdan tekrar deneyin. (${sonuc.hata ?? 'bilinmeyen hata'})` };
+  }
+
+  const bilgiYok = sonuc.yanit.includes('[BILGI_YOK]');
+  const yanit = sonuc.yanit.replace(/\s*\[BILGI_YOK\]\s*/g, '').trim();
+
+  if (userRole !== Role.ADMIN) await kullanimiArtir(userId);
+
+  // Her soru-cevap kaydedilir; cevapsız kalanlar (puan 0) kılavuzu tamamlamak için listelenir
+  let mesajId: string | undefined;
   try {
-    // Gemini'de roller "user" / "model" — Anthropic'teki "assistant" yerine
-    // "model" kullanılıyor.
-    const contents: GeminiContent[] = [
-      ...gecmisMesajlar.map((m) => ({
-        role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-        parts: [{ text: m.content }],
-      })),
-      { role: 'user' as const, parts: [{ text: mesaj }] },
-    ];
-
-    const res = await fetch(
-      `${GEMINI_API_URL}/${CHATBOT_CONFIG.model}:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPromptOlustur(userRole, userBranch) }],
-          },
-          contents,
-          generationConfig: {
-            maxOutputTokens: CHATBOT_CONFIG.maxTokens,
-          },
-        }),
+    const kayit = await prisma.chatbotGeriBildirim.create({
+      data: {
+        userId, rol: userRole, sube: userBranch || null, sayfa: yol.slice(0, 200),
+        soru: mesaj.slice(0, 2000), yanit: yanit.slice(0, 8000), model: sonuc.model ?? null,
+        puan: bilgiYok ? 0 : null,
       },
-    );
-
-    const data: any = await res.json();
-
-    if (!res.ok) {
-      // Gemini'nin ham hata mesajı İngilizce gelebiliyor — kullanıcıya her
-      // zaman Türkçe göstermek için kendi açıklamamızı önce yazıp ham detayı
-      // parantez içinde (teknik referans için) ekliyoruz.
-      const gemHataHam = data?.error?.message ?? `HTTP ${res.status}`;
-      return {
-        basarili: false,
-        hata: `Asistan şu an yanıt veremedi, lütfen birazdan tekrar deneyin. (${gemHataHam})`,
-      };
-    }
-
-    const yanit: string =
-      data?.candidates?.[0]?.content?.parts?.map((p: GeminiPart) => p.text).join('') ?? '';
-
-    if (!yanit) {
-      const bitisSebebi = data?.candidates?.[0]?.finishReason;
-      return {
-        basarili: false,
-        hata: bitisSebebi
-          ? `Gemini yanıt üretmedi (sebep: ${bitisSebebi})`
-          : 'Gemini boş yanıt döndü.',
-      };
-    }
-
-    if (userRole !== Role.ADMIN) {
-      await kullanimiArtir(userId);
-    }
-
-    const yeniKullanim = await kullanimiKontrolEt(userId, userRole as Role);
-
-    return {
-      basarili: true,
-      yanit,
-      kalanHak: yeniKullanim.kalanHak,
-    };
-  } catch (err: unknown) {
-    // Ağ/istisna hataları genelde İngilizce geliyor (ör. "fetch failed") —
-    // kullanıcıya her zaman Türkçe göstermek için sarmalıyoruz.
-    const hamMesaj = err instanceof Error ? err.message : String(err);
-    return {
-      basarili: false,
-      hata: `Asistana bağlanırken bir sorun oluştu, lütfen tekrar deneyin. (${hamMesaj})`,
-    };
+      select: { id: true },
+    });
+    mesajId = kayit.id;
+  } catch (err) {
+    console.error('[chatbot] kayıt yazılamadı:', err instanceof Error ? err.message : err);
   }
+
+  const yeni = await kullanimiKontrolEt(userId, userRole as Role);
+  return { basarili: true, yanit, kalanHak: yeni.kalanHak, mesajId };
+}
+
+/** 👍 (1) / 👎 (-1) */
+export async function geriBildirimKaydet(userId: string, mesajId: string, puan: number, not?: string) {
+  const p = puan > 0 ? 1 : -1;
+  const r = await prisma.chatbotGeriBildirim.updateMany({
+    where: { id: mesajId, userId },
+    data: { puan: p, not: not ? String(not).slice(0, 1000) : undefined },
+  });
+  return r.count > 0;
+}
+
+/** Yönetici: olumsuz ve cevapsız kalan sorular */
+export async function geriBildirimListesi(gun = 30) {
+  const bas = new Date(Date.now() - gun * 86400000);
+  return prisma.chatbotGeriBildirim.findMany({
+    where: { createdAt: { gte: bas }, OR: [{ puan: { lte: 0 } }] },
+    orderBy: { createdAt: 'desc' },
+    take: 300,
+  });
 }

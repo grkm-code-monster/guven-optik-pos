@@ -1,11 +1,27 @@
 import axios from 'axios'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useLocation } from 'react-router-dom'
 import { useAuthStore } from '../store/auth.store'
 
 interface Mesaj {
   role: 'user' | 'assistant'
   content: string
+  mesajId?: string
+  puan?: 1 | -1
+}
+
+/** 05.12.2026 — açık ekrana göre hazır sorular */
+function hizliSorularFor(yol: string): string[] {
+  if (yol.startsWith('/sales/new')) return ['Satışı adım adım nasıl yaparım?', 'İki farklı ödeme nasıl alınır?', 'SGK hakkı nasıl girilir?', 'Ölçüleri nereye girerim?']
+  if (yol.startsWith('/sales')) return ['Yarım kalan satışa nasıl devam ederim?', 'Satış nasıl iptal edilir?', 'Reçete hatası nasıl düzeltilir?']
+  if (yol.startsWith('/transferler') || yol.startsWith('/admin/depo')) return ['Transfer nasıl gönderilir?', 'Gelen transferi nasıl kabul ederim?', 'Ürün eksik geldi, ne yapmalıyım?']
+  if (yol.startsWith('/acik-hesap')) return ['Açık hesap tahsilatı nasıl girilir?', 'Toplu ödeme nasıl girilir?']
+  if (yol.startsWith('/teslimat')) return ['Gözlüğü nasıl teslim ederim?', 'Laboratuvara nasıl gönderirim?', 'Kargo nasıl taranır?']
+  if (yol.startsWith('/garanti')) return ['Garanti kaydı nasıl açılır?', 'Başka optikten alınan ürün için kayıt']
+  if (yol.startsWith('/masraflar')) return ['Masraf nasıl girilir?', 'Kasa bakiyesi nasıl düzeltilir?']
+  if (yol.startsWith('/stok-sorgula')) return ['Bir ürün hangi şubede var?', 'Lot veya karekodla nasıl ararım?']
+  return ['Satış nasıl yapılır?', 'Transfer nasıl kabul edilir?', 'Vardiya nasıl açılır?', 'Açık hesap tahsilatı nasıl girilir?']
 }
 
 function chatApi() {
@@ -17,6 +33,8 @@ function chatApi() {
 }
 
 export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
+  const location = useLocation()
+  const sayfa = `${location.pathname}${location.search ?? ''}`
   const [mesajlar, setMesajlar] = useState<Mesaj[]>([
     {
       role: 'assistant',
@@ -52,11 +70,12 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
     try {
       const { data } = await chatApi().post('/chatbot/mesaj', {
         mesaj: yeniMesaj.content,
-        gecmisMesajlar: guncellenmis.slice(-10),
+        gecmisMesajlar: guncellenmis.slice(1, -1).slice(-10).map(({ role, content }) => ({ role, content })),
+        sayfa,
       })
 
       if (data.basarili) {
-        setMesajlar((m) => [...m, { role: 'assistant', content: data.yanit }])
+        setMesajlar((m) => [...m, { role: 'assistant', content: data.yanit, mesajId: data.mesajId }])
         setKalanHak(data.kalanHak)
       } else {
         setMesajlar((m) => [...m, { role: 'assistant', content: `⚠️ ${data.hata}` }])
@@ -68,12 +87,14 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
     }
   }
 
-  const hizliSorular = [
-    'Satış nasıl yapılır?',
-    'Transfer nasıl gönderilir?',
-    'UTS bildirimi nasıl yapılır?',
-    'Fatura durumu nasıl kontrol edilir?',
-  ]
+  const hizliSorular = hizliSorularFor(location.pathname)
+
+  const puanla = (i: number, puan: 1 | -1) => {
+    const m = mesajlar[i]
+    if (!m?.mesajId || m.puan) return
+    setMesajlar((list) => list.map((x, j) => (j === i ? { ...x, puan } : x)))
+    void chatApi().post('/chatbot/geri-bildirim', { mesajId: m.mesajId, puan }).catch(() => {})
+  }
 
   // Bazı sayfalarda (örn. Admin paneli) bir üst elemanın CSS yapısı (transform/
   // overflow/z-index) fixed konumlandırmayı bozup paneli sayfa akışına
@@ -88,7 +109,7 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
           <div>
             <div className="text-white font-semibold text-sm">Güven Asistan</div>
             {kalanHak !== null && (
-              <div className="text-blue-200 text-xs">{kalanHak} mesaj hakkın kaldı</div>
+              <div className="text-blue-200 text-xs">Bugün {kalanHak} mesaj hakkın kaldı</div>
             )}
           </div>
         </div>
@@ -112,6 +133,19 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
               }`}
             >
               {m.content}
+              {m.role === 'assistant' && m.mesajId ? (
+                <div className="mt-1 flex items-center gap-2 text-xs text-gray-400">
+                  {m.puan ? (
+                    <span>{m.puan === 1 ? 'Teşekkürler 👍' : 'Not aldık, geliştireceğiz.'}</span>
+                  ) : (
+                    <>
+                      <span>İşe yaradı mı?</span>
+                      <button type="button" onClick={() => puanla(i, 1)} className="hover:scale-110" title="İşe yaradı">👍</button>
+                      <button type="button" onClick={() => puanla(i, -1)} className="hover:scale-110" title="İşe yaramadı">👎</button>
+                    </>
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
         ))}
@@ -132,6 +166,7 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
               key={s}
               type="button"
               onClick={() => setInput(s)}
+
               className="text-xs bg-blue-50 text-blue-700 border border-blue-200 rounded-full px-2 py-1 hover:bg-blue-100"
             >
               {s}
