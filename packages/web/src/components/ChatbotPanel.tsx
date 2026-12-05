@@ -13,7 +13,7 @@ interface Mesaj {
 
 /** 05.12.2026 — açık ekrana göre hazır sorular */
 function hizliSorularFor(yol: string): string[] {
-  if (yol.startsWith('/sales/new')) return ['Satışı adım adım nasıl yaparım?', 'İki farklı ödeme nasıl alınır?', 'SGK hakkı nasıl girilir?', 'Ölçüleri nereye girerim?']
+  if (yol.startsWith('/sales/new')) return ['Org / stok camı nasıl bulurum?', 'Satışı adım adım nasıl yaparım?', 'İki farklı ödeme nasıl alınır?', 'SGK hakkı nasıl girilir?']
   if (yol.startsWith('/sales')) return ['Yarım kalan satışa nasıl devam ederim?', 'Satış nasıl iptal edilir?', 'Reçete hatası nasıl düzeltilir?']
   if (yol.startsWith('/transferler') || yol.startsWith('/admin/depo')) return ['Transfer nasıl gönderilir?', 'Gelen transferi nasıl kabul ederim?', 'Ürün eksik geldi, ne yapmalıyım?']
   if (yol.startsWith('/acik-hesap')) return ['Açık hesap tahsilatı nasıl girilir?', 'Toplu ödeme nasıl girilir?']

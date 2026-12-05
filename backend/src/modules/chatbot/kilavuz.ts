@@ -102,6 +102,29 @@ Satış sonrası ekran ("Satış Tamamlandı!"):
 Sık sorunlar: "Ödeme planı eksik" → Ödeme adımında kalan sıfırlanmadı. "Onay için önce ödeme adımını tamamlayın" → önce Ödeme adımını bitirin. Yarım kalan satış "Satışlar" listesinde "Taslak (Yarım Kalan)" olarak durur, "Devam Et" ile kaldığı yerden sürer.`,
   },
   {
+    id: 'stok-cam',
+    baslik: 'Stok cam (Org Et, Plus, Prime, ZEISS) nasıl bulunur — EN SIK SORULAN',
+    yollar: ['/sales/new'],
+    icerik: `
+Stok camların adı şöyledir: "Org Et 1.56 -0075 -0050" → Org Et (cam türü), 1.56 (incelik/indis), -0075 (SPH -0.75), -0050 (CYL -0.50).
+Adımlar:
+1) Yeni satışta "Ürünler" adımında çerçeve kalemindeki "+ Cam Ekle"ye basın. Müşteri kendi çerçevesini getirdiyse "+ Kalem Ekle" → "👓 Kendi Çerçevesi → Cam Ekle".
+2) Kategori seçin: "Stok Cam" → "Beyaz" ya da "Fotokromik" → grup:
+   - "Standart": Org Et 1.56, Org Et 1.61, Org Et 1.67 (fotokromikte Org Et 1.56).
+   - "Plus": Plus 1.56 Blue, Plus 1.57 Kırılmaz (fotokromikte Plus 1.56 Fotokromik).
+   - "Prime": Prime 4/2 %25, ZEISS 1.56 DVP, ZEISS 1.56 Blue.
+3) Arama kutusuna numarayı 4 HANELİ yazın (nokta, virgül ve artı işareti YOK):
+   - SPH -0.75 → -0075 · SPH -2.00 → -0200 · SPH +1.25 → 0125 · SPH 0 → 0000
+   - CYL her zaman eksi yazılır: CYL -0.50 → -0050 · silindir yoksa -0000
+   - Örnek: SPH -0.75 CYL -0.50 için "-0075 -0050" yazın. İnceliği de belirtmek için "1.61 -0075 -0050".
+4) Kolay yol: Müşteriye reçete girildiyse cam ekranında "✦ Reçeteye göre öneri göster"e basın. Sistem sağ ve sol göz için uygun stok camları kendisi bulur (artı silindirli reçetenin karşılığını da arar).
+Bulamıyorsanız:
+- "-0.75" ya da "-0,75" gibi noktalı/virgüllü yazmayın; "-0075" yazın. "+" işareti koymayın.
+- Doğru kategoride olduğunuzu kontrol edin: beyaz cam "Beyaz" altında, fotokromik cam "Fotokromik" altında.
+- Doğru incelik (1.56 / 1.61 / 1.67) ve doğru grup (Standart / Plus / Prime) seçili mi bakın.
+- Yine çıkmıyorsa o numara katalogda tanımlı olmayabilir; yöneticiye bildirin.`,
+  },
+  {
     id: 'satislar',
     baslik: 'Satışlar listesi ve satış detayı',
     yollar: ['/sales'],
