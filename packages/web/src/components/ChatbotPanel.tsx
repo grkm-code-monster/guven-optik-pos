@@ -37,7 +37,12 @@ function Bicimli({ metin }: { metin: string }) {
 }
 
 function chatApi() {
-  const token = useAuthStore.getState().token || localStorage.getItem('admin-token')
+  // 07.12.2026 — Yönetim Paneli'nde (/admin) yönetici oturumu kullanılır. Önceden mağaza (POS)
+  // oturumu öncelikliydi; aynı tarayıcıda süresi dolmuş bir POS oturumu kalınca 401 → "Bağlantı hatası".
+  const adminSayfasi = window.location.pathname.startsWith('/admin')
+  const posToken = useAuthStore.getState().token
+  const adminToken = localStorage.getItem('admin-token')
+  const token = adminSayfasi ? adminToken || posToken : posToken || adminToken
   return axios.create({
     baseURL: '/api',
     timeout: 58000,
@@ -95,11 +100,14 @@ export default function ChatbotPanel({ onKapat }: { onKapat: () => void }) {
       }
     } catch (e: unknown) {
       const gec = axios.isAxiosError(e) && (e.code === 'ECONNABORTED' || e.response?.status === 504)
+      const oturum = axios.isAxiosError(e) && e.response?.status === 401
       setMesajlar((m) => [
         ...m,
         {
           role: 'assistant',
-          content: gec
+          content: oturum
+            ? '⚠️ Oturumunuzun süresi dolmuş. Çıkış yapıp yeniden giriş yapın, sonra tekrar sorun.'
+            : gec
             ? '⚠️ Asistan çok geç cevap verdi (yapay zekâ servisi yoğun). Birazdan tekrar sorun.'
             : '⚠️ Bağlantı hatası, tekrar dene.',
         },
