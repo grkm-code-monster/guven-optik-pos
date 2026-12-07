@@ -1585,6 +1585,29 @@ model ChatbotKullanim {
   updatedAt      DateTime @updatedAt
 }
 
+/// 07.12.2026 — Otomatik barkod sayacı: barkod = YYYYMMDD + 6 haneli günlük sıra (14 hane)
+model BarkodSayac {
+  gun       String   @id // YYYYMMDD
+  son       Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+/// 07.12.2026 — Sipariş Yönetimi · mal kabul kaydı (siparişsiz/siparişli stok girişi)
+model MalKabul {
+  id           String   @id @default(cuid())
+  no           Int      @default(autoincrement())
+  lokasyon     String
+  tedarikciAdi String?
+  faturaNo     String?
+  aciklama     String?
+  satirlar     Json
+  sonuc        Json?
+  olusturanAdi String?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 /// 05.12.2026 — Güven Asistan soru/cevap kaydı ve geri bildirim (puan: 1 👍, -1 👎, 0 kılavuzda bilgi yok, null puanlanmadı)
 model ChatbotGeriBildirim {
   id        String   @id @default(cuid())

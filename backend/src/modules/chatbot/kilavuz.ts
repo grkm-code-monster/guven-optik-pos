@@ -275,6 +275,27 @@ Yeni garanti/iade kaydı:
 - Excel ile sayım ve envanter yükleme işleri Stok Yönetimi'ndeki "Excel envanter yükleme" ile yapılır (yönetici).`,
   },
   {
+    id: 'siparis-yonetimi',
+    baslik: 'Sipariş Yönetimi · Mal Kabul (yeni ürün girişi)',
+    yollar: ['/admin/siparis-yonetimi'],
+    roller: ['ADMIN', 'WAREHOUSE_MANAGER'],
+    icerik: `
+Yönetim Paneli → DEPO → "Sipariş Yönetimi" → "Mal Kabul" sekmesi. Gelen malı (siparişli ya da siparişsiz) stoğa girmek için.
+1) Üstte "Teslim yeri" (ANA DEPO, GVN1…), isteğe bağlı "Firma" ve "Fatura / irsaliye no".
+2) Barkod okutun: sistemde varsa ürün direkt listeye eklenir (aynı barkod tekrar okutulursa adet artar).
+3) Barkod sistemde yoksa ya da ürünün barkodu yoksa "+ Ürün tanımla":
+   - 1 · Marka: yazın, listeden seçin. Benzer yazımlar birlikte gösterilir. Gerçekten yeni markaysa "+ Yeni marka" ve kategori seçilir.
+   - 2 · Model: model numarasını yazın (örn. 145). Sistem aynı modelin farklı yazımlarını (145OO, OKK145OO, OKK145) "benzer model var" diye gösterir; aynı modelse listeden seçin. Yoksa "+ Hiçbiri değil, yeni model" (markanın sonekiyle önerilir, örn. 145OO).
+   - 3 · Renk: o modelin mevcut renkleri listelenir; yoksa "+ Yeni renk" (C01/C0001 → C1 olarak yazılır, Üst Grup hariç).
+   - 4 · Ölçü: mevcut ölçüler listelenir; yoksa yeni ölçü (ilk sayı, örn. 51).
+   - 5 · Barkod: okutun; başka ürüne aitse sistem durdurur. Barkodu yoksa "Otomatik barkod" (bugünün tarihi + sıra no, örn. 20261207000001). Satış/maliyet fiyatı aynı modelden önerilir. UTS karekodları varsa her biri ayrı okutulur (her karekod 1 adet).
+   - "Listeye ekle". Satırın durumu: Mevcut kart / Yeni varyant / Yeni model.
+4) "1 · Kontrol et": sistem her satırı kontrol eder; kırmızı satırları düzeltin.
+5) "2 · Stoğa gir": sadece Yönetici yapabilir; onaydan sonra ürünler stoğa girer, yeni kartlar açılır, etiket basma penceresi açılır.
+- Liste sayfa kapansa da kaybolmaz (aynı bilgisayarda). "Son mal kabuller" altta listelenir.
+- Siparişler, özel siparişler ve model temizliği sekmeleri sonraki aşamalarda gelecek.`,
+  },
+  {
     id: 'yonetim-paneli',
     baslik: 'Yönetim Paneli (genel bakış)',
     yollar: ['/admin'],
@@ -312,6 +333,7 @@ export function ekranAdi(yol: string): string {
     ['/stok-sorgula', 'Stok Sorgula'],
     ['/shift/open', 'Vardiya Aç'],
     ['/admin/depo', 'Yönetim Paneli → Depo Yönetimi'],
+    ['/admin/siparis-yonetimi', 'Yönetim Paneli → Sipariş Yönetimi'],
     ['/admin/stok-yonetimi', 'Yönetim Paneli → Stok Yönetimi'],
     ['/admin/etiket-merkezi', 'Yönetim Paneli → Etiket Merkezi'],
     ['/admin/garanti', 'Yönetim Paneli → Garanti & İade'],

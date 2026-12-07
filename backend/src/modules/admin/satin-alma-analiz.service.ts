@@ -93,6 +93,7 @@ type Varyant = {
   id: number;
   tmplId: number | null;
   sablonAdi: string;
+  kategori: string;
   tur: SaTur;
   marka: string;
   markaKey: string;
@@ -191,6 +192,7 @@ async function varyantlariOku(): Promise<Map<number, Varyant>> {
       id: u.id,
       tmplId: m2oId(u.product_tmpl_id),
       sablonAdi,
+      kategori: m2oAd(u.categ_id),
       tur,
       marka,
       markaKey: markaAnahtar(marka),
@@ -315,6 +317,17 @@ async function taban(yenile = false): Promise<Taban> {
   }
   return tabanSoz;
 }
+
+/** 07.12.2026 — Sipariş Yönetimi (akıllı ürün girişi) için katalog: varyantlar + lokasyon stokları (5 dk önbellek) */
+export async function katalogVaryantlari(yenile = false): Promise<{
+  varyantlar: Map<number, Varyant>;
+  barkodlar: Map<string, number>;
+  stok: Map<number, Map<string, number>>;
+}> {
+  const t = await taban(yenile);
+  return { varyantlar: t.varyantlar, barkodlar: t.barkodlar, stok: t.stok };
+}
+export type KatalogVaryant = Varyant;
 
 function stokToplam(m: Map<string, number> | undefined): number {
   let s = 0;

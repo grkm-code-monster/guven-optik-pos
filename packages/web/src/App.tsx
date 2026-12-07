@@ -31,6 +31,7 @@ import HazirRaporlarPage from './pages/admin/HazirRaporlarPage'
 import GarantiYonetimPage from './pages/admin/GarantiYonetimPage'
 import UrunYapilandirmaPage from './pages/admin/UrunYapilandirmaPage'
 import StokYonetimiPage from './pages/admin/StokYonetimiPage'
+import SiparisYonetimiPage from './pages/admin/SiparisYonetimiPage'
 import EtiketMerkeziPage from './pages/admin/EtiketMerkeziPage'
 import DeployPage from './pages/admin/DeployPage'
 import UtsYonetimiPage from './pages/admin/UtsYonetimiPage'
@@ -131,6 +132,7 @@ export default function App() {
           <Route path="kampanyalar" element={<KampanyalarPage />} />
           <Route path="depo" element={<DepoPage />} />
           <Route path="stok-yonetimi" element={<StokYonetimiPage />} />
+          <Route path="siparis-yonetimi" element={<AdminYetkiRoute to="/admin/siparis-yonetimi"><SiparisYonetimiPage /></AdminYetkiRoute>} />
           <Route path="etiket-tasarimci" element={<Navigate to="/admin/etiket-merkezi" replace />} />
           <Route path="etiket-merkezi" element={<AdminYetkiRoute to="/admin/etiket-merkezi"><EtiketMerkeziPage /></AdminYetkiRoute>} />
           <Route path="etiket-sablon-duzenleyici" element={<Navigate to="/admin/etiket-merkezi?sekme=sablonlar" replace />} />

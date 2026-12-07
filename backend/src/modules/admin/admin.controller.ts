@@ -76,6 +76,7 @@ import {
   type UtsGirisLot,
 } from '../uts/uts-giris.service';
 import camEnvanterImportRouter from './cam-envanter-import.controller';
+import siparisYonetimiRouter from './siparis-yonetimi.controller';
 import { StokluArsivKorumaHatasi, sablonStokVeDurum } from './stoklu-arsiv-koruma.service';
 import sablonExcelImportRouter from './sablon-excel-import.controller';
 import deployRouter from './deploy.controller';
@@ -8754,6 +8755,7 @@ router.use('/hazir-raporlar', hazirRaporlarRouter);
 router.use('/cam-envanter-import', camEnvanterImportRouter);
 router.use('/odoo-sablon-excel', sablonExcelImportRouter);
 router.use('/deploy', deployRouter);
+router.use('/siparis-yonetimi', siparisYonetimiRouter);
 
 export default router;
 

@@ -97,6 +97,10 @@ export function canSeeAdminMenuItem(user: AdminUserLite, to: string): boolean {
   if (to === '/admin/deploy') {
     return role === 'ADMIN'
   }
+  // 07.12.2026 — Sipariş Yönetimi: sadece yönetici ve depo müdürü (stoğa girişi yönetici onaylar)
+  if (to === '/admin/siparis-yonetimi') {
+    return role === 'ADMIN' || role === 'WAREHOUSE_MANAGER'
+  }
 
   if (FULL_MENU_ROLES.has(role)) {
     if (role === 'STORE_MANAGER' && to === '/admin/stok-yonetimi') return false
