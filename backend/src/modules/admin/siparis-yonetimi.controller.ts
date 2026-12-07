@@ -1,13 +1,13 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { Role } from '@prisma/client';
 import { authorize } from '../../middleware/authorize';
-import { uygulaEnvanterImport } from './envanter-import-uygula.service';
-import type { ParsedEnvanterRow } from './envanter-import.service';
 import {
-  barkodSorgula, kategoriListesi, malKabulKaydet, malKabulListesi, malKabulOnizle, markaListesi, otomatikBarkodUret, urunAgaci,
+  barkodSorgula, kategoriListesi, kullaniciAdi, markaListesi, otomatikBarkodUret, siparisFormlari, siparisFormu,
+  siparisFormuDurum, siparisFormuKaydet, urunAgaci,
 } from './siparis-yonetimi.service';
 
-// 07.12.2026 — Sipariş Yönetimi (Yönetim Paneli → Depo). Stoğa giriş SADECE yönetici onayıyla.
+// 07.12.2026 — Sipariş Yönetimi (Yönetim Paneli → Depo). Bu ekranda STOK GİRİLMEZ:
+// sipariş formu tutulur, bilgisi tam yeni ürünlerin kartı açılır. Stok girişi faturalı Ürün Girişi'nde.
 const router = Router();
 router.use(authorize(Role.ADMIN, Role.WAREHOUSE_MANAGER));
 
@@ -35,41 +35,34 @@ router.post('/otomatik-barkod', async (req: Request, res: Response, next: NextFu
   try { return res.json({ barkodlar: await otomatikBarkodUret(Number(req.body?.adet) || 1) }); } catch (e) { next(e); }
 });
 
-router.post('/mal-kabul/onizle', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/formlar', async (req: Request, res: Response, next: NextFunction) => {
+  try { return res.json({ data: await siparisFormlari({ durum: req.query.durum ? String(req.query.durum) : undefined }) }); } catch (e) { next(e); }
+});
+
+router.get('/formlar/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const satirlar = req.body?.satirlar;
-    if (!Array.isArray(satirlar) || !satirlar.length) return res.status(400).json({ error: 'satirlar zorunlu' });
-    return res.json(await malKabulOnizle(satirlar as ParsedEnvanterRow[]));
+    const f = await siparisFormu(String(req.params.id));
+    if (!f) return res.status(404).json({ error: 'Sipariş formu bulunamadı' });
+    return res.json({ data: f });
   } catch (e) { next(e); }
 });
 
-router.post('/mal-kabul/uygula', authorize(Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/formlar', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { lokasyonKodu, satirlar, tedarikciAdi, faturaNo, aciklama } = req.body ?? {};
-    if (!String(lokasyonKodu ?? '').trim()) return res.status(400).json({ error: 'Teslim yeri zorunlu' });
-    if (!Array.isArray(satirlar) || !satirlar.length) return res.status(400).json({ error: 'Satır yok' });
-    const eksik = (satirlar as ParsedEnvanterRow[]).filter((s) => !s.satirNo || !String(s.barkod ?? '').trim());
-    if (eksik.length) return res.status(400).json({ error: `${eksik.length} satırda barkod eksik` });
-    const sonuc = await uygulaEnvanterImport({
-      lokasyonKodu: String(lokasyonKodu),
-      satirlar: satirlar as ParsedEnvanterRow[],
-      aktarimKimligi: `MAL-KABUL-${Date.now()}`,
-    });
-    let kayit: { id: string; no: number } | null = null;
-    try {
-      kayit = await malKabulKaydet({
-        lokasyon: String(lokasyonKodu), tedarikciAdi, faturaNo, aciklama, satirlar, sonuc,
-        olusturanAdi: (req as any).user?.name ?? (req as any).user?.username ?? (req as any).user?.userId,
-      });
-    } catch (err) {
-      console.error('[mal-kabul] kayıt yazılamadı:', err instanceof Error ? err.message : err);
-    }
-    return res.json({ success: true, kayit, ...sonuc });
-  } catch (e) { next(e); }
+    const ad = await kullaniciAdi((req as any).user?.userId);
+    const kayit = await siparisFormuKaydet(req.body ?? {}, ad);
+    return res.json({ success: true, data: kayit });
+  } catch (e) {
+    if (e instanceof Error && /zorunlu|seçin|bulunamadı|olmalı|değiştirilemez/.test(e.message)) return res.status(400).json({ error: e.message });
+    next(e);
+  }
 });
 
-router.get('/mal-kabul', async (_req: Request, res: Response, next: NextFunction) => {
-  try { return res.json({ data: await malKabulListesi() }); } catch (e) { next(e); }
+router.post('/formlar/:id/durum', async (req: Request, res: Response, next: NextFunction) => {
+  try { return res.json({ success: true, data: await siparisFormuDurum(String(req.params.id), String(req.body?.durum ?? '')) }); } catch (e) {
+    if (e instanceof Error) return res.status(400).json({ error: e.message });
+    next(e);
+  }
 });
 
 export default router;

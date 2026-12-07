@@ -276,24 +276,27 @@ Yeni garanti/iade kaydı:
   },
   {
     id: 'siparis-yonetimi',
-    baslik: 'Sipariş Yönetimi · Mal Kabul (yeni ürün girişi)',
+    baslik: 'Sipariş Yönetimi · Sipariş Formu (yeni ürün kartı açma)',
     yollar: ['/admin/siparis-yonetimi'],
     roller: ['ADMIN', 'WAREHOUSE_MANAGER'],
     icerik: `
-Yönetim Paneli → DEPO → "Sipariş Yönetimi" → "Mal Kabul" sekmesi. Gelen malı (siparişli ya da siparişsiz) stoğa girmek için.
-1) Üstte "Teslim yeri" (ANA DEPO, GVN1…), isteğe bağlı "Firma" ve "Fatura / irsaliye no".
-2) Barkod okutun: sistemde varsa ürün direkt listeye eklenir (aynı barkod tekrar okutulursa adet artar).
-3) Barkod sistemde yoksa ya da ürünün barkodu yoksa "+ Ürün tanımla":
-   - 1 · Marka: yazın, listeden seçin. Benzer yazımlar birlikte gösterilir. Gerçekten yeni markaysa "+ Yeni marka" ve kategori seçilir.
-   - 2 · Model: model numarasını yazın (örn. 145). Sistem aynı modelin farklı yazımlarını (145OO, OKK145OO, OKK145) "benzer model var" diye gösterir; aynı modelse listeden seçin. Yoksa "+ Hiçbiri değil, yeni model" (markanın sonekiyle önerilir, örn. 145OO).
-   - 3 · Renk: o modelin mevcut renkleri listelenir; yoksa "+ Yeni renk" (C01/C0001 → C1 olarak yazılır, Üst Grup hariç).
-   - 4 · Ölçü: mevcut ölçüler listelenir; yoksa yeni ölçü (ilk sayı, örn. 51).
-   - 5 · Barkod: okutun; başka ürüne aitse sistem durdurur. Barkodu yoksa "Otomatik barkod" (bugünün tarihi + sıra no, örn. 20261207000001). Satış/maliyet fiyatı aynı modelden önerilir. UTS karekodları varsa her biri ayrı okutulur (her karekod 1 adet).
-   - "Listeye ekle". Satırın durumu: Mevcut kart / Yeni varyant / Yeni model.
-4) "1 · Kontrol et": sistem her satırı kontrol eder; kırmızı satırları düzeltin.
-5) "2 · Stoğa gir": sadece Yönetici yapabilir; onaydan sonra ürünler stoğa girer, yeni kartlar açılır, etiket basma penceresi açılır.
-- Liste sayfa kapansa da kaybolmaz (aynı bilgisayarda). "Son mal kabuller" altta listelenir.
-- Siparişler, özel siparişler ve model temizliği sekmeleri sonraki aşamalarda gelecek.`,
+Yönetim Paneli → DEPO → "Sipariş Yönetimi". Firmaya verilecek siparişin formu burada hazırlanır. BU EKRANDA STOK GİRİLMEZ; stok, fatura gelince Ürün Girişi'nde girilir.
+"Sipariş Formu" sekmesi:
+1) "Teslim yeri" (ANA DEPO, GVN1…), "Firma (cari)": firma adını ya da VKN'yi yazın, carilerden seçin. Cari yoksa listedeki "+ Yeni cari aç" ile açılır (VKN vb. isteğe bağlı). "Beklenen tarih" ve "Not" isteğe bağlı.
+2) Barkod okutun: sistemde varsa ürün direkt forma eklenir (aynı ürün tekrar okutulursa adet artar).
+3) Yoksa "+ Ürün tanımla" (5 adım, her adımda "← Geri" ile bir önceki seçime dönülür):
+   - 1 · Marka: yazın, listeden seçin. Gerçekten yeni markaysa "+ Yeni marka" ve kategori seçilir.
+   - 2 · Model: model numarasını yazın (örn. 145). Aynı modelin farklı yazımları (145OO, OKK145OO, OKK145) "benzer model var" diye gösterilir; aynı modelse listeden seçin. Yoksa "+ Hiçbiri değil, yeni model".
+   - 3 · Renk: mevcut renkler listelenir; yoksa "+ Yeni renk" (C01/C0001 → C1, Üst Grup hariç).
+   - 4 · Ölçü: mevcut ölçüler; yoksa yeni ölçü (ilk sayı, örn. 51).
+   - 5 · Barkod (başka ürüne aitse sistem durdurur; yoksa "Otomatik barkod": tarih + sıra no, örn. 20261207000001), adet, fiyat. Fiyat ZORUNLU DEĞİL.
+   - Renk/ölçü belli değilse "Eksik bilgiyle forma ekle" denebilir; satır "Bilgi eksik" kalır.
+4) Listede yeni ürün satırlarının model/renk/ölçü/barkod/adet/fiyat alanları düzeltilebilir; ✕ satırı çıkarır.
+5) "Formu kaydet": bilgisi tam (marka, model, renk, ölçü, barkod) yeni ürünlerin kartı HEMEN açılır ("✓ Kart açıldı"). Eksikler "Bilgi eksik" kalır; tamamlayıp tekrar kaydedin. Mevcut kartların fiyatı bu ekrandan değişmez.
+6) "Firmaya iletildi" ile durum işaretlenir; "İptal et" ile iptal edilir.
+"Siparişler" sekmesi: tüm sipariş formları (firma ziyareti siparişleri dahil) durumlarıyla listelenir; "Aç / düzenle" ile forma dönülür. Gelen/İptal olanlar değiştirilemez.
+- Form sayfa kapansa da kaybolmaz (aynı bilgisayarda taslak tutulur).
+- Fatura gelince Ürün Girişi'nde bu sipariş formunu seçip eşleştirme sonraki aşamada gelecek.`,
   },
   {
     id: 'yonetim-paneli',

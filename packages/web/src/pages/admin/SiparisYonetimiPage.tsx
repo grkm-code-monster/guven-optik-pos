@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { adminApi } from './AdminLayout'
-import EtiketBasModal, { type EtiketModalUrun } from '../../components/etiket/EtiketBasModal'
 import { extractApiErrorMessage } from '../../utils/extractApiErrorMessage'
 
 /**
  * 07.12.2026 — Sipariş Yönetimi (Yönetim Paneli → Depo)
- * 1. aşama: Mal Kabul (siparişsiz) + akıllı ürün girişi.
+ * Sipariş Formu: firmaya verilecek siparişin formu. Bu ekranda STOK GİRİLMEZ.
  *   Marka → Model → Renk → Ölçü sırayla seçilir; her adımda sistemdeki benzerler gösterilir
  *   (145OO / OKK145OO / OKK145 aynı çekirdek) → mükerrer varyant açılmaz.
- *   Barkodu olmayana otomatik barkod (YYYYMMDD + 6 haneli sıra). Stoğa giriş sadece yönetici onayıyla.
+ *   Bilgisi tam (marka/model/renk/ölçü/barkod) yeni ürünün kartı form kaydedilince hemen açılır;
+ *   eksik olan "bilgi eksik" kalır, sonra tamamlanır. Fiyatlar isteğe bağlı.
+ *   Stok girişi faturalı Ürün Girişi'nde, bu formla eşleştirilerek yapılır.
  */
 
 type Tur = 'OPTIK' | 'GUNES'
@@ -35,26 +36,50 @@ type BarkodUrun = {
   id: number; ad: string; barkod: string; aktif: boolean; fiyat: number; maliyet: number; kategori: string
   marka: string | null; model: string | null; renk: string | null; olcu: string | null; sablonAdi: string | null
 }
-type Satir = {
+type Kalem = {
   key: string
-  kategori: string
+  varyantId: number
   urunAdi: string
-  model: string
-  renk: string
-  olcu: string
-  barkod: string
-  utsKodu: string
+  nitelik?: string
   adet: number
-  satisFiyati: number
-  maliyetFiyati: number
-  kdvOrani: number
-  odooVaryantId?: number
-  tip: 'MEVCUT' | 'YENI_VARYANT' | 'YENI_MODEL'
-  onizleme?: { durum: string; mesaj: string }
+  marka?: string
+  kategori?: string
+  sablonAdi?: string
+  model?: string
+  renk?: string
+  olcu?: string
+  barkod?: string
+  fiyat?: number
+  maliyet?: number
+  tur?: Tur
+  tip?: 'MEVCUT' | 'YENI_VARYANT' | 'YENI_MODEL'
+  kartDurum?: 'KART_VAR' | 'KART_ACILDI' | 'BILGI_EKSIK' | 'HATA'
+  kartMesaj?: string
+}
+type Form = {
+  id?: string
+  no?: number
+  lokasyon: string
+  tedarikciId: number | null
+  tedarikciAdi: string
+  beklenenTarih: string
+  aciklama: string
+  durum?: string
+  kalemler: Kalem[]
+}
+type Cari = { id: number; name: string; vat?: string }
+type SiparisKayit = {
+  id: string; no: number; lokasyon: string; tedarikciId: number | null; tedarikciAdi: string | null; durum: string; kaynak: string
+  kalemler: Kalem[]; aciklama: string | null; olusturanAdi: string | null; createdAt: string; verildi: string | null
 }
 
 const LOKASYONLAR = ['ANADEPO', 'GVN1', 'GVN2', 'GVN3', 'GVN6', 'GVN9', 'GUVENP2']
-const TASLAK_ANAHTAR = 'siparis-yonetimi-mal-kabul-taslak'
+const TASLAK_ANAHTAR = 'siparis-yonetimi-form-taslak'
+const BOS_FORM: Form = { lokasyon: 'ANADEPO', tedarikciId: null, tedarikciAdi: '', beklenenTarih: '', aciklama: '', kalemler: [] }
+const DURUM_AD: Record<string, string> = { TASLAK: 'Taslak', VERILDI: 'Firmaya iletildi', TAMAMLANDI: 'Geldi', IPTAL: 'İptal' }
+const yeniKey = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const nitelikYaz = (k: Kalem) => [k.model, k.renk, k.olcu].filter(Boolean).join(' ')
+const kartTam = (k: Kalem) => Boolean(k.varyantId || (k.sablonAdi && k.kategori && k.model && k.renk && k.olcu && k.barkod))
 
 // ── yazım kuralları (sunucudakiyle aynı) ──
 const buyuk = (s: string) => String(s ?? '').toLocaleUpperCase('tr-TR').trim()
@@ -98,21 +123,33 @@ const cip = (secili: boolean, kesik = false): CSSProperties => ({
   background: secili ? '#e0e7ff' : 'white', color: kesik ? '#4b5563' : '#111827',
 })
 
-function readAdminRole(): string {
-  try { return JSON.parse(localStorage.getItem('admin-user') || '{}')?.role ?? '' } catch { return '' }
-}
 
 export default function SiparisYonetimiPage() {
-  const [sekme, setSekme] = useState<'mal-kabul' | 'siparisler' | 'ozel' | 'temizlik'>('mal-kabul')
+  const [sekme, setSekme] = useState<'form' | 'siparisler' | 'ozel' | 'temizlik'>('form')
+  const [form, setForm] = useState<Form>(() => {
+    try { const x = JSON.parse(localStorage.getItem(TASLAK_ANAHTAR) || 'null'); return x?.kalemler ? x : BOS_FORM } catch { return BOS_FORM }
+  })
+  useEffect(() => { try { localStorage.setItem(TASLAK_ANAHTAR, JSON.stringify(form)) } catch { /* yer yoksa geç */ } }, [form])
+
+  function formAc(sp: SiparisKayit) {
+    const tarih = /\[beklenen:([\d-]+)\]/.exec(sp.aciklama ?? '')?.[1] ?? ''
+    setForm({
+      id: sp.id, no: sp.no, lokasyon: sp.lokasyon, tedarikciId: sp.tedarikciId, tedarikciAdi: sp.tedarikciAdi ?? '',
+      beklenenTarih: tarih, aciklama: (sp.aciklama ?? '').replace(/\s*\[beklenen:[\d-]+\]/, '').trim(), durum: sp.durum,
+      kalemler: (Array.isArray(sp.kalemler) ? sp.kalemler : []).map((k) => ({ ...k, key: k.key || yeniKey() })),
+    })
+    setSekme('form')
+  }
+
   return (
     <div style={{ padding: 20, maxWidth: 1250, margin: '0 auto' }}>
       <h1 style={{ fontSize: 22, fontWeight: 800, margin: '0 0 12px' }}>Sipariş Yönetimi</h1>
       <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
         {([
-          ['mal-kabul', 'Mal Kabul', true],
-          ['siparisler', 'Siparişler · 2. aşama', false],
-          ['ozel', 'Özel Siparişler · 4. aşama', false],
-          ['temizlik', 'Model Temizliği · 3. aşama', false],
+          ['form', form.id ? `Sipariş Formu #${form.no}` : 'Sipariş Formu', true],
+          ['siparisler', 'Siparişler', true],
+          ['ozel', 'Özel Siparişler · sonra', false],
+          ['temizlik', 'Model Temizliği · sonra', false],
         ] as const).map(([k, ad, aktif]) => (
           <button key={k} type="button" disabled={!aktif} onClick={() => setSekme(k)}
             style={{ ...btn, background: sekme === k ? '#111827' : 'white', color: sekme === k ? 'white' : aktif ? '#111827' : '#9ca3af', cursor: aktif ? 'pointer' : 'not-allowed' }}>
@@ -120,51 +157,114 @@ export default function SiparisYonetimiPage() {
           </button>
         ))}
       </div>
-      {sekme === 'mal-kabul' ? <MalKabul /> : null}
+      {sekme === 'form' ? <SiparisFormu form={form} setForm={setForm} /> : null}
+      {sekme === 'siparisler' ? <Siparisler onAc={formAc} /> : null}
     </div>
   )
 }
 
-function MalKabul() {
-  const yonetici = readAdminRole() === 'ADMIN'
+/** Firma alanı: carilerden arar; yoksa yeni cari açar */
+function CariSec({ id, ad, onSec, kilitli }: { id: number | null; ad: string; onSec: (c: Cari | null) => void; kilitli?: boolean }) {
+  const [q, setQ] = useState(ad)
+  const [sonuc, setSonuc] = useState<Cari[]>([])
+  const [arandi, setArandi] = useState(false)
+  const [yeni, setYeni] = useState(false)
+  const [yeniForm, setYeniForm] = useState({ name: '', vkn: '', vergiDairesi: '', telefon: '', il: '' })
+  const [hata, setHata] = useState<string | null>(null)
+  const [bekle, setBekle] = useState(false)
+  useEffect(() => { setQ(ad) }, [ad])
+  useEffect(() => {
+    if (id || q.trim().length < 2) { setSonuc([]); setArandi(false); return }
+    const t = setTimeout(() => {
+      adminApi.get(`/admin/cari-ara?q=${encodeURIComponent(q.trim())}`)
+        .then((r) => { setSonuc(r.data?.data ?? []); setArandi(true) })
+        .catch(() => { setSonuc([]); setArandi(true) })
+    }, 300)
+    return () => clearTimeout(t)
+  }, [q, id])
+
+  async function kaydet() {
+    if (!yeniForm.name.trim()) return setHata('Firma adı zorunlu')
+    setBekle(true); setHata(null)
+    try {
+      const r = await adminApi.post('/admin/cari-olustur', { ...yeniForm, tip: 'tuzel' })
+      const c: Cari | undefined = r.data?.data
+      if (!c?.id) throw new Error('Cari açılamadı')
+      onSec(c); setYeni(false)
+    } catch (e) { setHata(extractApiErrorMessage(e, 'Cari açılamadı')) } finally { setBekle(false) }
+  }
+
+  if (id) {
+    return (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ ...girdi, flex: 1, background: '#f0fdf4', borderColor: '#86efac', fontWeight: 700 }}>✓ {ad}</div>
+        {!kilitli ? <button type="button" style={btn} onClick={() => { onSec(null); setQ('') }}>Değiştir</button> : null}
+      </div>
+    )
+  }
+  return (
+    <div style={{ position: 'relative' }}>
+      <input value={q} disabled={kilitli} onChange={(e) => { setQ(e.target.value); setYeni(false) }} placeholder="Firma adı ya da VKN yazın (carilerden gelir)" style={{ ...girdi, width: '100%' }} />
+      {!yeni && q.trim().length >= 2 && arandi ? (
+        <div style={{ position: 'absolute', zIndex: 20, top: '100%', left: 0, right: 0, background: 'white', border: '1px solid #d1d5db', borderRadius: 8, marginTop: 4, maxHeight: 260, overflowY: 'auto', boxShadow: '0 6px 18px rgba(0,0,0,.08)' }}>
+          {sonuc.map((c) => (
+            <div key={c.id} onClick={() => onSec(c)} style={{ padding: '8px 10px', cursor: 'pointer', borderBottom: '1px solid #f3f4f6', fontSize: 13 }}>
+              <b>{c.name}</b>{c.vat ? <span style={{ color: '#9ca3af' }}> · VKN {c.vat}</span> : null}
+            </div>
+          ))}
+          {!sonuc.length ? <div style={{ padding: '8px 10px', fontSize: 13, color: '#6b7280' }}>Bu isimde cari yok.</div> : null}
+          <div onClick={() => { setYeni(true); setYeniForm({ name: q.trim().toLocaleUpperCase('tr-TR'), vkn: /^\d{10,11}$/.test(q.trim()) ? q.trim() : '', vergiDairesi: '', telefon: '', il: '' }) }}
+            style={{ padding: '8px 10px', cursor: 'pointer', fontSize: 13, color: '#1f2a78', fontWeight: 700 }}>+ Yeni cari aç: {q.trim()}</div>
+        </div>
+      ) : null}
+      {yeni ? (
+        <div style={{ marginTop: 8, padding: 12, border: '1px solid #c7d2fe', borderRadius: 8, background: '#f8fafc' }}>
+          <div style={{ fontWeight: 700, marginBottom: 8, fontSize: 13 }}>Yeni cari (tedarikçi)</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr', gap: 8 }}>
+            <input value={yeniForm.name} onChange={(e) => setYeniForm({ ...yeniForm, name: e.target.value })} placeholder="Firma adı *" style={girdi} />
+            <input value={yeniForm.vkn} onChange={(e) => setYeniForm({ ...yeniForm, vkn: e.target.value })} placeholder="VKN (isteğe bağlı)" style={girdi} />
+            <input value={yeniForm.vergiDairesi} onChange={(e) => setYeniForm({ ...yeniForm, vergiDairesi: e.target.value })} placeholder="Vergi dairesi" style={girdi} />
+            <input value={yeniForm.telefon} onChange={(e) => setYeniForm({ ...yeniForm, telefon: e.target.value })} placeholder="Telefon" style={girdi} />
+            <input value={yeniForm.il} onChange={(e) => setYeniForm({ ...yeniForm, il: e.target.value })} placeholder="İl" style={girdi} />
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
+            <button type="button" style={btnAna} disabled={bekle} onClick={() => void kaydet()}>{bekle ? 'Açılıyor…' : 'Cariyi aç ve seç'}</button>
+            <button type="button" style={btn} onClick={() => setYeni(false)}>← Geri</button>
+            {hata ? <span style={{ color: '#b91c1c', fontSize: 13 }}>{hata}</span> : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: Form) => Form)) => void }) {
   const [markalar, setMarkalar] = useState<Marka[]>([])
   const [kategoriler, setKategoriler] = useState<Kategori[]>([])
-  const [lokasyon, setLokasyon] = useState('ANADEPO')
-  const [firma, setFirma] = useState('')
-  const [faturaNo, setFaturaNo] = useState('')
-  const [satirlar, setSatirlar] = useState<Satir[]>(() => {
-    try { return JSON.parse(localStorage.getItem(TASLAK_ANAHTAR) || '[]') } catch { return [] }
-  })
   const [hata, setHata] = useState<string | null>(null)
   const [bilgi, setBilgi] = useState<string | null>(null)
   const [okut, setOkut] = useState('')
   const [girisAcik, setGirisAcik] = useState(false)
   const [girisBarkod, setGirisBarkod] = useState('')
   const [isleniyor, setIsleniyor] = useState(false)
-  const [onay, setOnay] = useState(false)
-  const [etiketAcik, setEtiketAcik] = useState(false)
-  const [etiketler, setEtiketler] = useState<EtiketModalUrun[]>([])
-  const [gecmis, setGecmis] = useState<any[]>([])
+  const kilitli = form.durum === 'TAMAMLANDI' || form.durum === 'IPTAL'
 
   useEffect(() => {
     adminApi.get('/admin/siparis-yonetimi/markalar')
       .then((r) => { setMarkalar(r.data?.data ?? []); setKategoriler(r.data?.kategoriler ?? []) })
       .catch((e) => setHata(extractApiErrorMessage(e, 'Markalar yüklenemedi')))
-    adminApi.get('/admin/siparis-yonetimi/mal-kabul').then((r) => setGecmis(r.data?.data ?? [])).catch(() => {})
   }, [])
 
-  useEffect(() => {
-    try { localStorage.setItem(TASLAK_ANAHTAR, JSON.stringify(satirlar)) } catch { /* yer yoksa geç */ }
-  }, [satirlar])
+  const alan = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
+  const kalemGuncelle = (key: string, d: Partial<Kalem>) =>
+    setForm((f) => ({ ...f, kalemler: f.kalemler.map((x) => (x.key === key ? { ...x, ...d, kartDurum: x.varyantId ? x.kartDurum : undefined, kartMesaj: x.varyantId ? x.kartMesaj : undefined } : x)) }))
 
-  function satirEkle(s: Omit<Satir, 'key'>) {
-    setSatirlar((list) => {
-      // Aynı barkod, UTS'siz satır varsa adeti artır
-      const i = list.findIndex((x) => x.barkod === s.barkod && !x.utsKodu && !s.utsKodu)
-      if (i >= 0) return list.map((x, j) => (j === i ? { ...x, adet: x.adet + s.adet, onizleme: undefined } : x))
-      return [...list, { ...s, key: `${Date.now()}-${Math.random()}` }]
+  function kalemEkle(k: Omit<Kalem, 'key'>) {
+    setForm((f) => {
+      const i = k.varyantId ? f.kalemler.findIndex((x) => x.varyantId === k.varyantId) : -1
+      if (i >= 0) return { ...f, kalemler: f.kalemler.map((x, j) => (j === i ? { ...x, adet: x.adet + k.adet } : x)) }
+      return { ...f, kalemler: [...f.kalemler, { ...k, key: yeniKey() }] }
     })
-    setOnay(false)
   }
 
   async function okutEkle() {
@@ -174,107 +274,104 @@ function MalKabul() {
     try {
       const r = await adminApi.get(`/admin/siparis-yonetimi/barkod?b=${encodeURIComponent(b)}`)
       const u: BarkodUrun | null = r.data?.urun ?? null
-      if (u && u.model) {
-        satirEkle({
-          kategori: u.kategori, urunAdi: u.sablonAdi ?? u.ad.split(' (')[0], model: u.model, renk: u.renk ?? '', olcu: u.olcu ?? '',
-          barkod: u.barkod, utsKodu: '', adet: 1, satisFiyati: u.fiyat, maliyetFiyati: u.maliyet,
-          kdvOrani: /GÜNEŞ/.test(u.kategori) ? 20 : 10, odooVaryantId: u.id, tip: 'MEVCUT',
+      if (u) {
+        kalemEkle({
+          varyantId: u.id, urunAdi: u.ad, adet: 1, marka: u.marka ?? undefined, kategori: u.kategori, sablonAdi: u.sablonAdi ?? undefined,
+          model: u.model ?? undefined, renk: u.renk ?? undefined, olcu: u.olcu ?? undefined, barkod: u.barkod,
+          fiyat: u.fiyat || undefined, maliyet: u.maliyet || undefined, tip: 'MEVCUT', kartDurum: 'KART_VAR',
         })
-        setBilgi(`Eklendi: ${u.ad}${u.aktif ? '' : ' (arşivli kart — stoğa girince aktifleşir)'}`)
-      } else if (u) {
-        setHata(`Bu barkod sistemde "${u.ad}" ürününe ait ama çerçeve/güneş değil.`)
+        setBilgi(`Eklendi: ${u.ad}`)
       } else {
-        setGirisBarkod(b)
-        setGirisAcik(true)
+        setGirisBarkod(b); setGirisAcik(true)
         setBilgi('Barkod sistemde yok — ürünü aşağıdan tanımlayın.')
       }
       setOkut('')
-    } catch (e) {
-      setHata(extractApiErrorMessage(e, 'Barkod sorgulanamadı'))
-    }
+    } catch (e) { setHata(extractApiErrorMessage(e, 'Barkod sorgulanamadı')) }
   }
 
-  const envanterSatirlari = () =>
-    satirlar.map((s, i) => ({
-      satirNo: i + 1, kategori: s.kategori, urunAdi: s.urunAdi, model: s.model, renk: s.renk, olcu: s.olcu,
-      barkod: s.barkod, utsKodu: s.utsKodu, adet: s.adet, satisFiyati: s.satisFiyati, maliyetFiyati: s.maliyetFiyati,
-      kdvOrani: s.kdvOrani, odooVaryantId: s.odooVaryantId,
-    }))
-
-  async function kontrolEt() {
-    setHata(null); setBilgi(null); setIsleniyor(true)
+  async function otomatikBarkodVer(key: string) {
     try {
-      const r = await adminApi.post('/admin/siparis-yonetimi/mal-kabul/onizle', { satirlar: envanterSatirlari() })
-      const sonuc: any[] = r.data?.satirlar ?? []
-      setSatirlar((list) => list.map((s, i) => {
-        const o = sonuc.find((x) => x.satirNo === i + 1)
-        return { ...s, onizleme: o ? { durum: o.durum, mesaj: o.mesaj } : undefined }
-      }))
-      const hataSay = sonuc.filter((x) => x.durum === 'HATA').length
-      if (hataSay) setHata(`${hataSay} satırda sorun var — kırmızı satırları düzeltin.`)
-      else setBilgi('Kontrol tamam. Her şey uygunsa "Stoğa gir" ile onaylayın.')
-      setOnay(false)
-    } catch (e) {
-      setHata(extractApiErrorMessage(e, 'Kontrol yapılamadı'))
-    } finally { setIsleniyor(false) }
+      const r = await adminApi.post('/admin/siparis-yonetimi/otomatik-barkod', { adet: 1 })
+      const b = r.data?.barkodlar?.[0]
+      if (b) kalemGuncelle(key, { barkod: b })
+    } catch (e) { setHata(extractApiErrorMessage(e, 'Otomatik barkod alınamadı')) }
   }
 
-  async function stogaGir() {
-    setHata(null); setBilgi(null); setIsleniyor(true)
+  async function kaydet() {
+    setHata(null); setBilgi(null)
+    if (!form.kalemler.length) return setHata('Forma en az bir ürün ekleyin.')
+    setIsleniyor(true)
     try {
-      const r = await adminApi.post('/admin/siparis-yonetimi/mal-kabul/uygula', {
-        lokasyonKodu: lokasyon, satirlar: envanterSatirlari(), tedarikciAdi: firma.trim(), faturaNo: faturaNo.trim(),
+      const r = await adminApi.post('/admin/siparis-yonetimi/formlar', {
+        id: form.id, lokasyon: form.lokasyon, tedarikciId: form.tedarikciId, tedarikciAdi: form.tedarikciAdi.trim() || null,
+        aciklama: form.aciklama, beklenenTarih: form.beklenenTarih || null,
+        kalemler: form.kalemler.map((k) => ({ ...k, nitelik: nitelikYaz(k) })),
       })
-      const sonuc: any[] = r.data?.satirlar ?? []
-      const basarisiz = sonuc.filter((x) => x.durum === 'BASARISIZ')
-      const basariliNo = new Set(sonuc.filter((x) => x.durum !== 'BASARISIZ').map((x) => x.satirNo))
-      const giren = satirlar.filter((_, i) => basariliNo.has(i + 1))
-      setEtiketler(giren.flatMap((s) => Array.from({ length: s.utsKodu ? 1 : s.adet }, (_, k) => ({
-        key: `${s.key}-${k}`, urunAdi: s.urunAdi, seriNo: '', fiyat: s.satisFiyati, barkod: s.barkod, secili: true,
-        categAdi: s.kategori, renkVaryant: `${s.model} ${s.renk} ${s.olcu}`, utsKodu: s.utsKodu || null, utsKodlu: Boolean(s.utsKodu),
-        lokasyon,
-      }))) as EtiketModalUrun[])
-      setSatirlar((list) => list
-        .map((s, i) => ({ ...s, onizleme: basarisiz.find((x) => x.satirNo === i + 1) ? { durum: 'HATA', mesaj: basarisiz.find((x) => x.satirNo === i + 1).mesaj } : s.onizleme }))
-        .filter((_, i) => !basariliNo.has(i + 1)))
-      setBilgi(`Mal kabul${r.data?.kayit?.no ? ` #${r.data.kayit.no}` : ''}: ${giren.length} satır ${lokasyon} stoğuna girdi.${basarisiz.length ? ` ${basarisiz.length} satır girmedi (listede kaldı).` : ''}`)
-      if (giren.length) setEtiketAcik(true)
-      setOnay(false)
-      adminApi.get('/admin/siparis-yonetimi/mal-kabul').then((x) => setGecmis(x.data?.data ?? [])).catch(() => {})
-    } catch (e) {
-      setHata(extractApiErrorMessage(e, 'Stoğa giriş yapılamadı'))
-    } finally { setIsleniyor(false) }
+      const sp: SiparisKayit = r.data?.data
+      const kalemler = (sp.kalemler ?? []).map((k) => ({ ...k, key: k.key || yeniKey() }))
+      setForm((f) => ({ ...f, id: sp.id, no: sp.no, durum: sp.durum, kalemler }))
+      const acilan = kalemler.filter((k) => k.kartDurum === 'KART_ACILDI').length
+      const eksik = kalemler.filter((k) => k.kartDurum === 'BILGI_EKSIK').length
+      const hatali = kalemler.filter((k) => k.kartDurum === 'HATA').length
+      setBilgi(`Sipariş formu #${sp.no} kaydedildi.${acilan ? ` ${acilan} yeni ürün kartı açıldı.` : ''}${eksik ? ` ${eksik} satırda bilgi eksik (kart açılmadı) — tamamlayıp tekrar kaydedin.` : ''} Stok girilmedi.`)
+      if (hatali) setHata(`${hatali} satırın kartı açılamadı — satırdaki mesaja bakın.`)
+    } catch (e) { setHata(extractApiErrorMessage(e, 'Form kaydedilemedi')) } finally { setIsleniyor(false) }
   }
 
-  const toplamAdet = satirlar.reduce((a, s) => a + s.adet, 0)
-  const hataVar = satirlar.some((s) => s.onizleme?.durum === 'HATA')
-  const kontrolEdildi = satirlar.length > 0 && satirlar.every((s) => s.onizleme)
+  async function durumDegis(durum: string, soru: string) {
+    if (!form.id || !window.confirm(soru)) return
+    try {
+      const r = await adminApi.post(`/admin/siparis-yonetimi/formlar/${form.id}/durum`, { durum })
+      alan('durum', r.data?.data?.durum ?? durum)
+      setBilgi(`#${form.no}: ${DURUM_AD[durum]}`)
+    } catch (e) { setHata(extractApiErrorMessage(e, 'Durum değiştirilemedi')) }
+  }
+
+  function yeniForm() {
+    if (form.kalemler.length && !form.id && !window.confirm('Kaydedilmemiş form silinsin mi?')) return
+    setForm(BOS_FORM); setHata(null); setBilgi(null); setGirisAcik(false)
+  }
+
+  const toplamAdet = form.kalemler.reduce((a, s) => a + s.adet, 0)
+  const td: CSSProperties = { padding: '6px 6px', verticalAlign: 'top' }
+  const kucuk: CSSProperties = { ...girdi, padding: '4px 6px', fontSize: 13 }
 
   return (
     <>
       <div style={kart}>
-        <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr 180px', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ fontWeight: 800 }}>
+            {form.id ? <>Sipariş formu #{form.no} · <span style={{ color: '#1f2a78' }}>{DURUM_AD[form.durum ?? 'TASLAK']}</span></> : 'Yeni sipariş formu'}
+          </div>
+          <button type="button" style={btn} onClick={yeniForm}>+ Yeni form</button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr 160px', gap: 12 }}>
           <label><div style={etiket}>Teslim yeri</div>
-            <select value={lokasyon} onChange={(e) => setLokasyon(e.target.value)} style={{ ...girdi, width: '100%' }}>
+            <select value={form.lokasyon} disabled={kilitli} onChange={(e) => alan('lokasyon', e.target.value)} style={{ ...girdi, width: '100%' }}>
               {LOKASYONLAR.map((l) => <option key={l} value={l}>{l === 'ANADEPO' ? 'ANA DEPO' : l}</option>)}
             </select></label>
-          <label><div style={etiket}>Firma (isteğe bağlı)</div>
-            <input value={firma} onChange={(e) => setFirma(e.target.value)} placeholder="Örn. Okkiali Optik" style={{ ...girdi, width: '100%' }} /></label>
-          <label><div style={etiket}>Fatura / irsaliye no</div>
-            <input value={faturaNo} onChange={(e) => setFaturaNo(e.target.value)} style={{ ...girdi, width: '100%' }} /></label>
+          <div><div style={etiket}>Firma (cari)</div>
+            <CariSec id={form.tedarikciId} ad={form.tedarikciAdi} kilitli={kilitli}
+              onSec={(c) => setForm((f) => ({ ...f, tedarikciId: c?.id ?? null, tedarikciAdi: c?.name ?? '' }))} /></div>
+          <label><div style={etiket}>Beklenen tarih</div>
+            <input type="date" value={form.beklenenTarih} disabled={kilitli} onChange={(e) => alan('beklenenTarih', e.target.value)} style={{ ...girdi, width: '100%' }} /></label>
         </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-          <input value={okut} onChange={(e) => setOkut(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void okutEkle() }}
-            placeholder="Barkod okutun — sistemde varsa direkt eklenir" style={{ ...girdi, flex: 1, minWidth: 260, fontSize: 16 }} autoFocus />
-          <button type="button" style={btn} onClick={() => void okutEkle()}>Ekle</button>
-          <span style={{ color: '#9ca3af' }}>ya da</span>
-          <button type="button" style={btnAna} onClick={() => { setGirisBarkod(''); setGirisAcik(true) }}>+ Ürün tanımla</button>
-        </div>
+        <label style={{ display: 'block', marginTop: 10 }}><div style={etiket}>Not</div>
+          <input value={form.aciklama} disabled={kilitli} onChange={(e) => alan('aciklama', e.target.value)} placeholder="İsteğe bağlı (örn. fuar siparişi, temsilci adı)" style={{ ...girdi, width: '100%' }} /></label>
+        {!kilitli ? (
+          <div style={{ display: 'flex', gap: 8, marginTop: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input value={okut} onChange={(e) => setOkut(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void okutEkle() }}
+              placeholder="Barkod okutun — sistemde varsa direkt eklenir" style={{ ...girdi, flex: 1, minWidth: 260, fontSize: 16 }} />
+            <button type="button" style={btn} onClick={() => void okutEkle()}>Ekle</button>
+            <span style={{ color: '#9ca3af' }}>ya da</span>
+            <button type="button" style={btnAna} onClick={() => { setGirisBarkod(''); setGirisAcik(true) }}>+ Ürün tanımla</button>
+          </div>
+        ) : <div style={{ marginTop: 10, fontSize: 13, color: '#6b7280' }}>Bu form {DURUM_AD[form.durum ?? '']} durumunda — değiştirilemez.</div>}
       </div>
 
-      {girisAcik ? (
+      {girisAcik && !kilitli ? (
         <UrunGiris markalar={markalar} kategoriler={kategoriler} baslangicBarkod={girisBarkod}
-          onEkle={(s) => { satirEkle(s); setGirisAcik(false); setGirisBarkod(''); setBilgi(`Listeye eklendi: ${s.model} ${s.renk} ${s.olcu}`) }}
+          onEkle={(k) => { kalemEkle(k); setGirisAcik(false); setGirisBarkod(''); setBilgi(`Forma eklendi: ${k.marka ?? ''} ${nitelikYaz(k as Kalem)}`) }}
           onKapat={() => setGirisAcik(false)} />
       ) : null}
 
@@ -283,90 +380,121 @@ function MalKabul() {
 
       <div style={kart}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ fontWeight: 800 }}>Gelen ürünler · {satirlar.length} satır · {toplamAdet} adet</div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {satirlar.length ? <button type="button" style={btn} onClick={() => { if (window.confirm('Liste boşaltılsın mı?')) setSatirlar([]) }}>Listeyi boşalt</button> : null}
-            <button type="button" style={btn} disabled={!satirlar.length || isleniyor} onClick={() => void kontrolEt()}>{isleniyor ? 'Bekleyin…' : '1 · Kontrol et'}</button>
-            {yonetici ? (
-              onay ? (
-                <>
-                  <span style={{ fontSize: 13, alignSelf: 'center' }}>{toplamAdet} adet {lokasyon === 'ANADEPO' ? 'ANA DEPO' : lokasyon} stoğuna girecek. Onaylıyor musunuz?</span>
-                  <button type="button" style={{ ...btnAna, background: '#16a34a', borderColor: '#16a34a' }} disabled={isleniyor} onClick={() => void stogaGir()}>Evet, stoğa gir</button>
-                  <button type="button" style={btn} onClick={() => setOnay(false)}>Vazgeç</button>
-                </>
-              ) : (
-                <button type="button" style={{ ...btnAna, background: '#16a34a', borderColor: '#16a34a', opacity: kontrolEdildi && !hataVar ? 1 : 0.5 }}
-                  disabled={!kontrolEdildi || hataVar || isleniyor} title={!kontrolEdildi ? 'Önce "Kontrol et"' : hataVar ? 'Hatalı satırları düzeltin' : ''}
-                  onClick={() => setOnay(true)}>2 · Stoğa gir</button>
-              )
-            ) : <span style={{ fontSize: 12, color: '#9a3412', alignSelf: 'center' }}>Stoğa girişi yönetici onaylar.</span>}
-          </div>
+          <div style={{ fontWeight: 800 }}>Sipariş edilen ürünler · {form.kalemler.length} satır · {toplamAdet} adet</div>
+          {!kilitli ? (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={btnAna} disabled={!form.kalemler.length || isleniyor} onClick={() => void kaydet()}>{isleniyor ? 'Kaydediliyor…' : form.id ? 'Değişiklikleri kaydet' : 'Formu kaydet'}</button>
+              {form.id && form.durum === 'TASLAK' ? <button type="button" style={btn} onClick={() => void durumDegis('VERILDI', `#${form.no} firmaya iletildi olarak işaretlensin mi?`)}>Firmaya iletildi</button> : null}
+              {form.id ? <button type="button" style={{ ...btn, color: '#dc2626' }} onClick={() => void durumDegis('IPTAL', `#${form.no} iptal edilsin mi?`)}>İptal et</button> : null}
+            </div>
+          ) : null}
         </div>
-        {!satirlar.length ? <div style={{ color: '#6b7280', fontSize: 14, padding: '10px 0' }}>Henüz ürün yok. Barkod okutun ya da "+ Ürün tanımla".</div> : (
+        <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 8 }}>
+          Kaydedince: bilgisi tam yeni ürünlerin kartı hemen açılır. Eksik olanlar "bilgi eksik" kalır; satırda tamamlayıp tekrar kaydedin. Stok girilmez — fiyatlar isteğe bağlı.
+        </div>
+        {!form.kalemler.length ? <div style={{ color: '#6b7280', fontSize: 14, padding: '10px 0' }}>Henüz ürün yok. Barkod okutun ya da "+ Ürün tanımla".</div> : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead><tr style={{ background: '#f3f4f6', textAlign: 'left' }}>
-                {['Ürün', 'Model', 'Renk', 'Ölçü', 'Barkod', 'UTS', 'Adet', 'Satış', 'Maliyet', 'Durum', ''].map((h) => <th key={h} style={{ padding: '7px 8px' }}>{h}</th>)}
+                {['Ürün', 'Model', 'Renk', 'Ölçü', 'Barkod', 'Adet', 'Satış', 'Maliyet', 'Kart', ''].map((h) => <th key={h} style={{ padding: '7px 6px' }}>{h}</th>)}
               </tr></thead>
-              <tbody>{satirlar.map((s) => (
-                <tr key={s.key} style={{ borderBottom: '1px solid #f3f4f6', background: s.onizleme?.durum === 'HATA' ? '#fef2f2' : undefined }}>
-                  <td style={{ padding: '6px 8px' }}>{s.urunAdi}<div style={{ fontSize: 11, color: '#9ca3af' }}>{s.kategori.replace('All / ', '')}</div></td>
-                  <td style={{ padding: '6px 8px', fontWeight: 700 }}>{s.model}</td>
-                  <td style={{ padding: '6px 8px' }}>{s.renk}</td>
-                  <td style={{ padding: '6px 8px' }}>{s.olcu}</td>
-                  <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{s.barkod}</td>
-                  <td style={{ padding: '6px 8px', fontSize: 11, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={s.utsKodu}>{s.utsKodu ? '✓' : ''}</td>
-                  <td style={{ padding: '6px 8px' }}>
-                    <input type="number" min={1} value={s.adet} disabled={Boolean(s.utsKodu)} style={{ ...girdi, width: 60, padding: '4px 6px' }}
-                      onChange={(e) => setSatirlar((l) => l.map((x) => (x.key === s.key ? { ...x, adet: Math.max(1, Number(e.target.value) || 1), onizleme: undefined } : x)))} /></td>
-                  <td style={{ padding: '6px 8px' }}>{tl(s.satisFiyati)}</td>
-                  <td style={{ padding: '6px 8px' }}>{tl(s.maliyetFiyati)}</td>
-                  <td style={{ padding: '6px 8px', fontSize: 12 }}>
-                    <span style={{ fontWeight: 700, color: s.tip === 'MEVCUT' ? '#166534' : s.tip === 'YENI_VARYANT' ? '#1d4ed8' : '#9a3412' }}>
-                      {s.tip === 'MEVCUT' ? 'Mevcut kart' : s.tip === 'YENI_VARYANT' ? 'Yeni varyant' : 'Yeni model'}
-                    </span>
-                    {s.onizleme ? <div style={{ color: s.onizleme.durum === 'HATA' ? '#b91c1c' : '#6b7280' }}>{s.onizleme.mesaj}</div> : null}
-                  </td>
-                  <td style={{ padding: '6px 8px' }}><button type="button" style={{ ...btn, padding: '3px 8px' }} onClick={() => setSatirlar((l) => l.filter((x) => x.key !== s.key))}>✕</button></td>
-                </tr>
-              ))}</tbody>
+              <tbody>{form.kalemler.map((k) => {
+                const duzenlenir = !kilitli && !k.varyantId
+                const tam = kartTam(k)
+                return (
+                  <tr key={k.key} style={{ borderBottom: '1px solid #f3f4f6', background: k.kartDurum === 'HATA' ? '#fef2f2' : !tam ? '#fffbeb' : undefined }}>
+                    <td style={td}>{k.marka || k.sablonAdi || k.urunAdi}<div style={{ fontSize: 11, color: '#9ca3af' }}>{(k.kategori ?? '').replace('All / ', '')}</div></td>
+                    <td style={{ ...td, fontWeight: 700 }}>{duzenlenir ? <input value={k.model ?? ''} onChange={(e) => kalemGuncelle(k.key, { model: buyuk(e.target.value).replace(/\s+/g, '') })} style={{ ...kucuk, width: 100 }} /> : k.model}</td>
+                    <td style={td}>{duzenlenir ? <input value={k.renk ?? ''} placeholder="renk" onChange={(e) => kalemGuncelle(k.key, { renk: e.target.value })} onBlur={(e) => kalemGuncelle(k.key, { renk: renkYaz(e.target.value, k.kategori ?? '') || undefined })} style={{ ...kucuk, width: 80 }} /> : k.renk}</td>
+                    <td style={td}>{duzenlenir ? <input value={k.olcu ?? ''} placeholder="ölçü" onChange={(e) => kalemGuncelle(k.key, { olcu: e.target.value.match(/\d+/)?.[0] ?? '' })} style={{ ...kucuk, width: 56 }} /> : k.olcu}</td>
+                    <td style={{ ...td, fontFamily: 'monospace' }}>
+                      {duzenlenir ? (
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <input value={k.barkod ?? ''} placeholder="barkod" onChange={(e) => kalemGuncelle(k.key, { barkod: e.target.value.trim() })} style={{ ...kucuk, width: 130, fontFamily: 'monospace' }} />
+                          {!k.barkod ? <button type="button" title="Otomatik barkod" style={{ ...btn, padding: '2px 6px', fontSize: 11 }} onClick={() => void otomatikBarkodVer(k.key)}>Oto</button> : null}
+                        </div>
+                      ) : k.barkod}
+                    </td>
+                    <td style={td}><input type="number" min={1} value={k.adet} disabled={kilitli} style={{ ...kucuk, width: 56 }}
+                      onChange={(e) => kalemGuncelle(k.key, { adet: Math.max(1, Number(e.target.value) || 1) })} /></td>
+                    <td style={td}>{!kilitli ? <input value={k.fiyat ?? ''} placeholder="—" onChange={(e) => kalemGuncelle(k.key, { fiyat: Number(e.target.value.replace(',', '.')) || undefined })} style={{ ...kucuk, width: 70 }} /> : (k.fiyat ? tl(k.fiyat) : '—')}</td>
+                    <td style={td}>{!kilitli ? <input value={k.maliyet ?? ''} placeholder="—" onChange={(e) => kalemGuncelle(k.key, { maliyet: Number(e.target.value.replace(',', '.')) || undefined })} style={{ ...kucuk, width: 70 }} /> : (k.maliyet ? tl(k.maliyet) : '—')}</td>
+                    <td style={{ ...td, fontSize: 12, minWidth: 130 }}>
+                      {k.varyantId
+                        ? <span style={{ fontWeight: 700, color: '#166534' }}>{k.kartDurum === 'KART_ACILDI' ? '✓ Kart açıldı' : '✓ Kart var'}</span>
+                        : k.kartDurum === 'HATA'
+                          ? <span style={{ fontWeight: 700, color: '#b91c1c' }}>Açılamadı</span>
+                          : tam ? <span style={{ fontWeight: 700, color: '#1d4ed8' }}>Kaydedince açılacak</span>
+                            : <span style={{ fontWeight: 700, color: '#9a3412' }}>Bilgi eksik</span>}
+                      {k.kartMesaj && k.kartDurum !== 'KART_VAR' && k.kartDurum !== 'KART_ACILDI' ? <div style={{ color: '#6b7280' }}>{k.kartMesaj}</div> : null}
+                    </td>
+                    <td style={td}>{!kilitli ? <button type="button" title="Satırı sil" style={{ ...btn, padding: '3px 8px' }} onClick={() => { if (!k.varyantId || window.confirm('Satır formdan çıkarılsın mı? (Açılan kart silinmez)')) setForm((f) => ({ ...f, kalemler: f.kalemler.filter((x) => x.key !== k.key) })) }}>✕</button> : null}</td>
+                  </tr>
+                )
+              })}</tbody>
             </table>
           </div>
         )}
       </div>
-
-      {gecmis.length ? (
-        <div style={kart}>
-          <div style={{ fontWeight: 800, marginBottom: 8 }}>Son mal kabuller</div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-            <tbody>{gecmis.slice(0, 10).map((g) => {
-              const st: any[] = Array.isArray(g.satirlar) ? g.satirlar : []
-              return (
-                <tr key={g.id} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                  <td style={{ padding: '5px 8px', fontWeight: 700 }}>#{g.no}</td>
-                  <td style={{ padding: '5px 8px' }}>{new Date(g.createdAt).toLocaleString('tr-TR')}</td>
-                  <td style={{ padding: '5px 8px' }}>{g.lokasyon}</td>
-                  <td style={{ padding: '5px 8px' }}>{g.tedarikciAdi || '—'}</td>
-                  <td style={{ padding: '5px 8px' }}>{st.length} satır · {st.reduce((a, x) => a + (Number(x.adet) || 0), 0)} adet</td>
-                  <td style={{ padding: '5px 8px', color: '#6b7280' }}>{g.olusturanAdi || ''}</td>
-                </tr>
-              )
-            })}</tbody>
-          </table>
-        </div>
-      ) : null}
-
-      <EtiketBasModal acik={etiketAcik} urunler={etiketler} source="admin" kaynak="EXCEL_ENVANTER" onKapat={() => setEtiketAcik(false)} />
     </>
   )
 }
 
-/** Akıllı ürün girişi: Marka → Model → Renk → Ölçü → Barkod/fiyat */
+function Siparisler({ onAc }: { onAc: (sp: SiparisKayit) => void }) {
+  const [list, setList] = useState<SiparisKayit[]>([])
+  const [durum, setDurum] = useState('')
+  const [hata, setHata] = useState<string | null>(null)
+  const [yukleniyor, setYukleniyor] = useState(true)
+  useEffect(() => {
+    setYukleniyor(true)
+    adminApi.get(`/admin/siparis-yonetimi/formlar${durum ? `?durum=${durum}` : ''}`)
+      .then((r) => { setList(r.data?.data ?? []); setHata(null) })
+      .catch((e) => setHata(extractApiErrorMessage(e, 'Siparişler yüklenemedi')))
+      .finally(() => setYukleniyor(false))
+  }, [durum])
+  return (
+    <div style={kart}>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+        {[['', 'Hepsi'], ['TASLAK', 'Taslak'], ['VERILDI', 'Firmaya iletildi'], ['TAMAMLANDI', 'Geldi'], ['IPTAL', 'İptal']].map(([k, ad]) => (
+          <span key={k} style={cip(durum === k)} onClick={() => setDurum(k)}>{ad}</span>
+        ))}
+      </div>
+      {hata ? <div style={{ color: '#b91c1c', marginBottom: 8 }}>{hata}</div> : null}
+      {yukleniyor ? <div style={{ color: '#6b7280' }}>Yükleniyor…</div> : !list.length ? <div style={{ color: '#6b7280' }}>Kayıt yok.</div> : (
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr style={{ background: '#f3f4f6', textAlign: 'left' }}>
+            {['No', 'Tarih', 'Firma', 'Teslim', 'Ürün', 'Bilgi eksik', 'Durum', 'Kaynak', 'Oluşturan', ''].map((h) => <th key={h} style={{ padding: '7px 8px' }}>{h}</th>)}
+          </tr></thead>
+          <tbody>{list.map((sp) => {
+            const ks = Array.isArray(sp.kalemler) ? sp.kalemler : []
+            const eksik = ks.filter((k) => !k.varyantId).length
+            return (
+              <tr key={sp.id} style={{ borderBottom: '1px solid #f3f4f6' }}>
+                <td style={{ padding: '6px 8px', fontWeight: 700 }}>#{sp.no}</td>
+                <td style={{ padding: '6px 8px' }}>{new Date(sp.createdAt).toLocaleDateString('tr-TR')}</td>
+                <td style={{ padding: '6px 8px' }}>{sp.tedarikciAdi || '—'}</td>
+                <td style={{ padding: '6px 8px' }}>{sp.lokasyon === 'ANADEPO' ? 'ANA DEPO' : sp.lokasyon}</td>
+                <td style={{ padding: '6px 8px' }}>{ks.length} satır · {ks.reduce((a, k) => a + (Number(k.adet) || 0), 0)} adet</td>
+                <td style={{ padding: '6px 8px', color: eksik ? '#9a3412' : '#9ca3af' }}>{eksik || '—'}</td>
+                <td style={{ padding: '6px 8px' }}>{DURUM_AD[sp.durum] ?? sp.durum}</td>
+                <td style={{ padding: '6px 8px', color: '#6b7280' }}>{sp.kaynak === 'FORM' ? 'Sipariş formu' : sp.kaynak === 'ZIYARET' ? 'Firma ziyareti' : sp.kaynak}</td>
+                <td style={{ padding: '6px 8px', color: '#6b7280' }}>{sp.olusturanAdi || ''}</td>
+                <td style={{ padding: '6px 8px' }}><button type="button" style={{ ...btn, padding: '3px 10px' }} onClick={() => onAc(sp)}>{sp.durum === 'TAMAMLANDI' || sp.durum === 'IPTAL' ? 'Gör' : 'Aç / düzenle'}</button></td>
+              </tr>
+            )
+          })}</tbody>
+        </table>
+      )}
+    </div>
+  )
+}
+
+/** Akıllı ürün girişi: Marka → Model → Renk → Ölçü → Barkod (fiyat isteğe bağlı). Her adımda ← Geri. */
 function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: {
   markalar: Marka[]
   kategoriler: Kategori[]
   baslangicBarkod: string
-  onEkle: (s: Omit<Satir, 'key'>) => void
+  onEkle: (k: Omit<Kalem, 'key'>) => void
   onKapat: () => void
 }) {
   const [markaYazi, setMarkaYazi] = useState('')
@@ -384,7 +512,6 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
   const [yeniOlcu, setYeniOlcu] = useState('')
   const [barkod, setBarkod] = useState(baslangicBarkod)
   const [barkodDurum, setBarkodDurum] = useState<{ tip: 'ok' | 'hata' | 'bilgi'; mesaj: string } | null>(null)
-  const [uts, setUts] = useState('')
   const [adet, setAdet] = useState(1)
   const [fiyat, setFiyat] = useState('')
   const [maliyet, setMaliyet] = useState('')
@@ -486,27 +613,38 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
     } catch (e) { setBarkodDurum({ tip: 'hata', mesaj: extractApiErrorMessage(e, 'Otomatik barkod alınamadı') }) }
   }
 
+  // Bir önceki adıma dön (seçimi geri al)
+  function geri() {
+    setHata(null)
+    if (secOlcu || yeniOlcu) { setSecOlcu(null); setYeniOlcu(''); return }
+    if (secRenk || yeniRenk) { setSecRenk(null); setYeniRenk(''); return }
+    if (secModel || yeniModelOnay || modelYazi) { sifirla('model'); return }
+    if (agac || yeniMarka || markaYazi) { setAgac(null); setYeniMarka(false); setYeniKategori(''); setMarkaYazi(''); return }
+    onKapat()
+  }
+  const adim = olcuAdi ? 5 : renkAdi ? 4 : modelAdi ? 3 : (agac || yeniMarka) ? 2 : 1
+
   function ekle() {
     setHata(null)
     if (!kategori || !urunAdi) return setHata('Marka / ürün türü seçin.')
     if (!modelAdi) return setHata('Model seçin ya da yeni model girin.')
-    if (!renkAdi) return setHata('Renk seçin ya da yeni renk girin.')
-    if (!olcuAdi) return setHata('Ölçü seçin ya da girin.')
-    if (!barkod.trim()) return setHata('Barkod okutun ya da "Otomatik barkod" verin.')
-    if (barkodDurum?.tip === 'hata') return setHata(barkodDurum.mesaj)
-    if (mevcut?.barkod && mevcut.barkod !== barkod.trim()) return setHata(`Bu kartın barkodu ${mevcut.barkod}; farklı barkod yazılamaz.`)
+    const b = barkod.trim()
+    if (b && barkodDurum?.tip === 'hata') return setHata(barkodDurum.mesaj)
+    if (mevcut?.barkod && b && mevcut.barkod !== b) return setHata(`Bu kartın barkodu ${mevcut.barkod}; farklı barkod yazılamaz.`)
     const f = Number(String(fiyat).replace(',', '.')), m = Number(String(maliyet).replace(',', '.'))
-    if (!(f > 0)) return setHata('Satış fiyatı girin.')
-    if (!(m > 0)) return setHata('Maliyet fiyatı girin.')
-    const utsListesi = uts.split(/\s+/).map((x) => x.trim()).filter(Boolean)
-    const temel = {
-      kategori: mevcut?.kategori ?? kategori, urunAdi: mevcut?.sablonAdi ?? urunAdi, model: modelAdi, renk: mevcut?.renk ?? renkAdi,
-      olcu: mevcut?.olcu ?? olcuAdi, barkod: barkod.trim(), satisFiyati: f, maliyetFiyati: m,
-      kdvOrani: tur === 'GUNES' ? 20 : 10, odooVaryantId: mevcut?.id,
-      tip: (mevcut ? 'MEVCUT' : secModel ? 'YENI_VARYANT' : 'YENI_MODEL') as Satir['tip'],
-    }
-    if (utsListesi.length) for (const u of utsListesi) onEkle({ ...temel, utsKodu: u, adet: 1 })
-    else onEkle({ ...temel, utsKodu: '', adet: Math.max(1, adet) })
+    const marka = agac?.marka ?? buyuk(markaYazi)
+    const renk = mevcut?.renk ?? renkAdi
+    const olcu = mevcut?.olcu ?? olcuAdi
+    onEkle({
+      varyantId: mevcut?.id ?? 0,
+      urunAdi: `${marka} ${[modelAdi, renk, olcu].filter(Boolean).join(' ')}`.trim(),
+      adet: Math.max(1, adet),
+      marka, kategori: mevcut?.kategori ?? kategori, sablonAdi: mevcut?.sablonAdi ?? urunAdi,
+      model: modelAdi, renk: renk || undefined, olcu: olcu || undefined, barkod: (mevcut?.barkod ?? b) || undefined,
+      fiyat: f > 0 ? f : undefined, maliyet: m > 0 ? m : undefined, tur,
+      tip: mevcut ? 'MEVCUT' : secModel ? 'YENI_VARYANT' : 'YENI_MODEL',
+      kartDurum: mevcut ? 'KART_VAR' : undefined,
+    })
   }
 
   const turler = agac ? [...new Set(agac.sablonlar.map((s) => s.tur))] : []
@@ -514,8 +652,11 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
   return (
     <div style={{ ...kart, borderColor: '#c7d2fe' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
-        <div style={{ fontWeight: 800 }}>Ürün tanımla {baslangicBarkod ? <span style={{ fontWeight: 400, color: '#6b7280' }}>· okutulan barkod: {baslangicBarkod}</span> : null}</div>
-        <button type="button" style={{ ...btn, padding: '3px 10px' }} onClick={onKapat}>Kapat</button>
+        <div style={{ fontWeight: 800 }}>Ürün tanımla · <span style={{ color: '#1f2a78' }}>adım {adim}/5</span> {baslangicBarkod ? <span style={{ fontWeight: 400, color: '#6b7280' }}>· okutulan barkod: {baslangicBarkod}</span> : null}</div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button type="button" style={{ ...btn, padding: '3px 10px' }} onClick={geri}>← Geri</button>
+          <button type="button" style={{ ...btn, padding: '3px 10px' }} onClick={onKapat}>Kapat</button>
+        </div>
       </div>
 
       {/* 1 · Marka */}
@@ -632,26 +773,35 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
               : <>Yeni varyant açılacak: <b>{modelAdi} {renkAdi} {olcuAdi}</b>{secModel ? '' : ' (yeni model)'}</>}
             {baskaYazimda ? <div style={{ color: '#9a3412', marginTop: 4 }}>⚠ Aynı renk ve ölçü "{baskaYazimda.model}" yazımında zaten var (barkod {baskaYazimda.barkod ?? '—'}). Aynı ürünse 2. adımda o yazımı seçin.</div> : null}
           </div>
-          <div style={{ ...etiket, marginTop: 14 }}>5 · Barkod · UTS · fiyat · adet</div>
+          <div style={{ ...etiket, marginTop: 14 }}>5 · Barkod · adet · fiyat (fiyat isteğe bağlı)</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <input value={barkod} disabled={Boolean(mevcut?.barkod)} onChange={(e) => { setBarkod(e.target.value); setBarkodDurum(null) }}
-              onBlur={(e) => void barkodKontrol(e.target.value)} placeholder="Barkod okutun" style={{ ...girdi, width: 190, fontFamily: 'monospace' }} />
+              onBlur={(e) => void barkodKontrol(e.target.value)} placeholder="Barkod (yoksa boş bırakın)" style={{ ...girdi, width: 200, fontFamily: 'monospace' }} />
             {!mevcut?.barkod ? <button type="button" style={btn} onClick={() => void otomatikBarkod()}>Otomatik barkod</button> : null}
-            <label style={{ fontSize: 12, color: '#6b7280' }}>Satış <input value={fiyat} onChange={(e) => setFiyat(e.target.value)} style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
-            <label style={{ fontSize: 12, color: '#6b7280' }}>Maliyet <input value={maliyet} onChange={(e) => setMaliyet(e.target.value)} style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
-            <label style={{ fontSize: 12, color: '#6b7280' }}>Adet <input type="number" min={1} value={adet} disabled={Boolean(uts.trim())} onChange={(e) => setAdet(Number(e.target.value) || 1)} style={{ ...girdi, width: 64, padding: '6px 8px' }} /></label>
+            <label style={{ fontSize: 12, color: '#6b7280' }}>Adet <input type="number" min={1} value={adet} onChange={(e) => setAdet(Number(e.target.value) || 1)} style={{ ...girdi, width: 64, padding: '6px 8px' }} /></label>
+            <label style={{ fontSize: 12, color: '#6b7280' }}>Satış <input value={fiyat} onChange={(e) => setFiyat(e.target.value)} placeholder="—" style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
+            <label style={{ fontSize: 12, color: '#6b7280' }}>Maliyet <input value={maliyet} onChange={(e) => setMaliyet(e.target.value)} placeholder="—" style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
           </div>
           {barkodDurum ? <div style={{ fontSize: 12, marginTop: 6, color: barkodDurum.tip === 'hata' ? '#b91c1c' : barkodDurum.tip === 'ok' ? '#166534' : '#6b7280' }}>{barkodDurum.mesaj}</div> : null}
-          <textarea value={uts} onChange={(e) => setUts(e.target.value)} rows={2} placeholder="UTS karekodları (varsa) — her birini okutun; her karekod 1 adet sayılır"
-            style={{ ...girdi, width: '100%', marginTop: 8, fontFamily: 'monospace', fontSize: 12 }} />
-          {mevcut && (Number(fiyat) !== mevcut.fiyat || Number(maliyet) !== mevcut.maliyet) ? (
-            <div style={{ fontSize: 12, color: '#9a3412', marginTop: 4 }}>Fiyatı değiştirirseniz kartın fiyatı da güncellenir (şu an {tl(mevcut.fiyat)} / {tl(mevcut.maliyet)}).</div>
+          {!mevcut && !barkod.trim() ? <div style={{ fontSize: 12, color: '#9a3412', marginTop: 4 }}>Barkod yoksa satır "bilgi eksik" kalır; kart, barkod girilince (ya da "Otomatik barkod" ile) açılır.</div> : null}
+          {mevcut && ((Number(fiyat) > 0 && Number(fiyat) !== mevcut.fiyat) || (Number(maliyet) > 0 && Number(maliyet) !== mevcut.maliyet)) ? (
+            <div style={{ fontSize: 12, color: '#9a3412', marginTop: 4 }}>Not: mevcut kartın fiyatı bu ekrandan değişmez (şu an {tl(mevcut.fiyat)} / {tl(mevcut.maliyet)}); fiyat faturalı girişte güncellenir.</div>
           ) : null}
           <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
-            <button type="button" style={btnAna} onClick={ekle}>Listeye ekle</button>
+            <button type="button" style={btn} onClick={geri}>← Geri</button>
+            <button type="button" style={btnAna} onClick={ekle}>Forma ekle</button>
             {hata ? <span style={{ color: '#b91c1c', fontSize: 13 }}>{hata}</span> : null}
           </div>
         </>
+      ) : null}
+      {/* Renk/ölçü belli değilse: eksik bilgiyle ekle (sonra satırda tamamlanır) */}
+      {modelAdi && !olcuAdi ? (
+        <div style={{ display: 'flex', gap: 8, marginTop: 14, alignItems: 'center', flexWrap: 'wrap', borderTop: '1px dashed #e5e7eb', paddingTop: 10 }}>
+          <button type="button" style={btn} onClick={geri}>← Geri</button>
+          <label style={{ fontSize: 12, color: '#6b7280' }}>Adet <input type="number" min={1} value={adet} onChange={(e) => setAdet(Number(e.target.value) || 1)} style={{ ...girdi, width: 64, padding: '6px 8px' }} /></label>
+          <button type="button" style={btn} onClick={ekle}>Eksik bilgiyle forma ekle</button>
+          <span style={{ fontSize: 12, color: '#6b7280' }}>Renk/ölçü sonra listede tamamlanır; tamamlanınca kart açılır.</span>
+        </div>
       ) : null}
       {hata && !olcuAdi ? <div style={{ color: '#b91c1c', fontSize: 13, marginTop: 8 }}>{hata}</div> : null}
     </div>

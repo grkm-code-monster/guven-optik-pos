@@ -234,6 +234,8 @@ export async function uygulaEnvanterImport(input: {
   lokasyonKodu: string;
   satirlar: ParsedEnvanterRow[];
   aktarimKimligi?: string;
+  /** 07.12.2026 — Sipariş formu: sadece ürün kartı/varyant açılır, STOK GİRİLMEZ. Fiyat 0 ise yazılmaz. */
+  sadeceKart?: boolean;
 }): Promise<EnvanterUygulaSonuc> {
   const lokasyonKodu = String(input.lokasyonKodu ?? '').trim().toUpperCase();
   const companyId = getCompanyIdFromLokasyon(lokasyonKodu) ?? undefined;
@@ -450,6 +452,26 @@ export async function uygulaEnvanterImport(input: {
           durum: 'BASARISIZ',
           mesaj: 'Varyant ID çözülemedi',
         });
+        islenenSatirNolar.add(row.satirNo);
+        continue;
+      }
+
+      if (input.sadeceKart) {
+        // Stok yok: sadece kart. Fiyat/maliyet yalnız girildiyse (>0) yazılır; mevcut fiyat SIFIRLANMAZ.
+        try {
+          const yaz: Record<string, unknown> = {};
+          if (Number(row.satisFiyati) > 0) yaz.lst_price = Number(row.satisFiyati);
+          if (Number(row.maliyetFiyati) > 0) yaz.standard_price = Number(row.maliyetFiyati);
+          // Barkod: kartta barkod YOKSA yazılır; mevcut barkod asla değiştirilmez.
+          if (row.barkod?.trim()) {
+            const [mv] = (await execute('product.product', 'read', [[varyantId]], { fields: ['barcode'], context: { active_test: false } })) as { barcode: string | false }[];
+            if (!mv?.barcode) yaz.barcode = row.barkod.trim();
+          }
+          if (Object.keys(yaz).length) await execute('product.product', 'write', [[varyantId], yaz]);
+          sonuclar.push({ satirNo: row.satirNo, durum: 'BASARILI', mesaj: 'Ürün kartı hazır (stok girilmedi)', olusturulanVaryantId: varyantId });
+        } catch (e: unknown) {
+          sonuclar.push({ satirNo: row.satirNo, durum: 'BASARISIZ', mesaj: e instanceof Error ? e.message : 'Kart güncellenemedi' });
+        }
         islenenSatirNolar.add(row.satirNo);
         continue;
       }

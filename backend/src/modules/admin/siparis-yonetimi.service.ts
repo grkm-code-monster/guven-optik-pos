@@ -10,7 +10,8 @@
 import { prisma } from '../../database/prisma';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import { anahtar, katalogVaryantlari, markaAnahtar, modelKok, type KatalogVaryant } from './satin-alma-analiz.service';
-import { previewEnvanterImport, type ParsedEnvanterRow } from './envanter-import.service';
+import { type ParsedEnvanterRow } from './envanter-import.service';
+import { LOKASYON_ID_MAP } from '../odoo/odooLocations';
 
 const CTX = { context: { active_test: false, allowed_company_ids: ODOO_ALL_COMPANY_IDS } };
 
@@ -221,30 +222,150 @@ export async function otomatikBarkodUret(adet = 1): Promise<string[]> {
   return sonuc;
 }
 
-// ───────────────────────── önizleme + mal kabul kaydı ─────────────────────────
+// ───────────────────────── sipariş formu ─────────────────────────
+// 07.12.2026 — Bu ekranda STOK GİRİLMEZ. Form kaydedilir; bilgisi tam olan (marka/model/renk/ölçü/barkod)
+// yeni ürünlerin kartı hemen açılır. Stok girişi faturalı Ürün Girişi'nde, bu formla eşleştirilerek yapılır.
 
-export async function malKabulOnizle(satirlar: ParsedEnvanterRow[]) {
-  return previewEnvanterImport(satirlar);
-}
+export type FormKalem = {
+  key: string;
+  varyantId: number;          // 0 = henüz kart yok
+  urunAdi: string;            // ekranda görünen ad (eski Satın Alma ekranıyla uyum)
+  nitelik?: string;
+  adet: number;
+  marka?: string;
+  kategori?: string;
+  sablonAdi?: string;
+  model?: string;
+  renk?: string;
+  olcu?: string;
+  barkod?: string;
+  fiyat?: number;
+  maliyet?: number;
+  tur?: Tur;
+  tip?: 'MEVCUT' | 'YENI_VARYANT' | 'YENI_MODEL';
+  kartDurum?: 'KART_VAR' | 'KART_ACILDI' | 'BILGI_EKSIK' | 'HATA';
+  kartMesaj?: string;
+};
 
-export async function malKabulKaydet(g: {
-  lokasyon: string; tedarikciAdi?: string; faturaNo?: string; aciklama?: string;
-  satirlar: unknown; sonuc: unknown; olusturanAdi?: string;
-}) {
-  return prisma.malKabul.create({
-    data: {
-      lokasyon: g.lokasyon,
-      tedarikciAdi: g.tedarikciAdi || null,
-      faturaNo: g.faturaNo || null,
-      aciklama: g.aciklama || null,
-      satirlar: g.satirlar as any,
-      sonuc: g.sonuc as any,
-      olusturanAdi: g.olusturanAdi || null,
-    },
-    select: { id: true, no: true },
+const SIPARIS_DURUMLARI = ['TASLAK', 'VERILDI', 'TAMAMLANDI', 'IPTAL'];
+
+function kalemTemizle(list: unknown): FormKalem[] {
+  return (Array.isArray(list) ? list : []).map((x: any, i) => {
+    const sayi = (v: unknown) => (Number(v) > 0 ? Number(v) : undefined);
+    const k: FormKalem = {
+      key: String(x?.key || `${Date.now()}-${i}`),
+      varyantId: Number(x?.varyantId) > 0 ? Number(x.varyantId) : 0,
+      urunAdi: String(x?.urunAdi ?? '').slice(0, 300),
+      adet: Math.max(1, Math.round(Number(x?.adet) || 1)),
+      marka: x?.marka ? String(x.marka).slice(0, 100) : undefined,
+      kategori: x?.kategori ? String(x.kategori).slice(0, 200) : undefined,
+      sablonAdi: x?.sablonAdi ? String(x.sablonAdi).slice(0, 200) : undefined,
+      model: x?.model ? buyuk(String(x.model)).slice(0, 80) : undefined,
+      renk: x?.renk ? buyuk(String(x.renk)).slice(0, 80) : undefined,
+      olcu: x?.olcu ? String(x.olcu).trim().slice(0, 40) : undefined,
+      barkod: x?.barkod ? String(x.barkod).trim().slice(0, 40) : undefined,
+      fiyat: sayi(x?.fiyat),
+      maliyet: sayi(x?.maliyet),
+      tur: x?.tur === 'GUNES' ? 'GUNES' : x?.tur === 'OPTIK' ? 'OPTIK' : undefined,
+      tip: ['MEVCUT', 'YENI_VARYANT', 'YENI_MODEL'].includes(x?.tip) ? x.tip : undefined,
+    };
+    k.nitelik = [k.model, k.renk, k.olcu].filter(Boolean).join(' ');
+    if (!k.urunAdi) k.urunAdi = [k.marka, k.nitelik].filter(Boolean).join(' ') || 'Ürün';
+    return k;
   });
 }
 
-export async function malKabulListesi() {
-  return prisma.malKabul.findMany({ orderBy: { createdAt: 'desc' }, take: 100 });
+const kartIcinTam = (k: FormKalem) => Boolean(k.sablonAdi && k.kategori && k.model && k.renk && k.olcu && k.barkod);
+
+/** Kartı olmayan ama bilgisi tam kalemlerin kartını açar (stok girmeden) */
+async function kartlariAc(lokasyon: string, kalemler: FormKalem[]): Promise<FormKalem[]> {
+  const acilacak = kalemler.filter((k) => !k.varyantId && kartIcinTam(k));
+  for (const k of kalemler) {
+    if (k.varyantId) { k.kartDurum = 'KART_VAR'; k.kartMesaj = undefined; }
+    else if (!kartIcinTam(k)) {
+      k.kartDurum = 'BILGI_EKSIK';
+      const eksik = [!k.model && 'model', !k.renk && 'renk', !k.olcu && 'ölçü', !k.barkod && 'barkod'].filter(Boolean).join(', ');
+      k.kartMesaj = eksik ? `Kart açılmadı — eksik: ${eksik}` : 'Kart açılmadı — marka/kategori eksik';
+    }
+  }
+  if (!acilacak.length) return kalemler;
+  const { uygulaEnvanterImport } = await import('./envanter-import-uygula.service');
+  const satirlar: ParsedEnvanterRow[] = acilacak.map((k, i) => ({
+    satirNo: i + 1, kategori: k.kategori!, urunAdi: k.sablonAdi!, model: k.model!, renk: k.renk!, olcu: k.olcu!,
+    barkod: k.barkod!, utsKodu: '', adet: 1, satisFiyati: k.fiyat ?? 0, maliyetFiyati: k.maliyet ?? 0,
+    kdvOrani: k.tur === 'GUNES' ? 20 : 10,
+  }));
+  const sonuc = await uygulaEnvanterImport({ lokasyonKodu: lokasyon, satirlar, sadeceKart: true, aktarimKimligi: `SIPARIS-FORMU-${Date.now()}` });
+  acilacak.forEach((k, i) => {
+    const r = sonuc.satirlar.find((x) => x.satirNo === i + 1);
+    if (r?.durum === 'BASARILI' && r.olusturulanVaryantId) {
+      k.varyantId = r.olusturulanVaryantId;
+      k.kartDurum = 'KART_ACILDI';
+      k.kartMesaj = 'Kart açıldı';
+    } else {
+      k.kartDurum = 'HATA';
+      k.kartMesaj = r?.mesaj ?? 'Kart açılamadı';
+    }
+  });
+  return kalemler;
+}
+
+export async function kullaniciAdi(userId?: string): Promise<string | null> {
+  if (!userId) return null;
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } }).catch(() => null);
+  return u?.name ?? null;
+}
+
+export async function siparisFormuKaydet(g: {
+  id?: string;
+  lokasyon: string;
+  tedarikciId?: number | null;
+  tedarikciAdi?: string | null;
+  aciklama?: string | null;
+  beklenenTarih?: string | null;
+  kalemler: unknown;
+}, olusturanAdi: string | null) {
+  if (!LOKASYON_ID_MAP[g.lokasyon]) throw new Error('Geçerli bir teslim yeri seçin');
+  let kalemler = kalemTemizle(g.kalemler);
+  if (!kalemler.length) throw new Error('Formda en az bir ürün olmalı');
+  if (g.id) {
+    const mevcut = await prisma.satinAlmaSiparis.findUnique({ where: { id: g.id } });
+    if (!mevcut) throw new Error('Sipariş formu bulunamadı');
+    if (['TAMAMLANDI', 'IPTAL'].includes(mevcut.durum)) throw new Error('Tamamlanan/iptal edilen form değiştirilemez');
+  }
+  kalemler = await kartlariAc(g.lokasyon, kalemler);
+  const aciklama = [g.aciklama?.trim(), g.beklenenTarih ? `[beklenen:${g.beklenenTarih}]` : ''].filter(Boolean).join(' ').slice(0, 500) || null;
+  const data = {
+    lokasyon: g.lokasyon,
+    tedarikciId: g.tedarikciId ? Number(g.tedarikciId) : null,
+    tedarikciAdi: g.tedarikciAdi?.slice(0, 300) || null,
+    kalemler: kalemler as any,
+    aciklama,
+  };
+  const kayit = g.id
+    ? await prisma.satinAlmaSiparis.update({ where: { id: g.id }, data })
+    : await prisma.satinAlmaSiparis.create({ data: { ...data, kaynak: 'FORM', olusturanAdi } });
+  return kayit;
+}
+
+export async function siparisFormlari(f: { durum?: string } = {}) {
+  return prisma.satinAlmaSiparis.findMany({
+    where: f.durum ? { durum: f.durum } : {},
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+  });
+}
+
+export async function siparisFormu(id: string) {
+  return prisma.satinAlmaSiparis.findUnique({ where: { id } });
+}
+
+export async function siparisFormuDurum(id: string, durum: string) {
+  if (!SIPARIS_DURUMLARI.includes(durum)) throw new Error('Geçersiz durum');
+  const s = await prisma.satinAlmaSiparis.findUnique({ where: { id } });
+  if (!s) throw new Error('Sipariş formu bulunamadı');
+  return prisma.satinAlmaSiparis.update({
+    where: { id },
+    data: { durum, ...(durum === 'VERILDI' && !s.verildi ? { verildi: new Date() } : {}) },
+  });
 }
