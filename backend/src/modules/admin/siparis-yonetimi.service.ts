@@ -245,6 +245,9 @@ export type FormKalem = {
   tip?: 'MEVCUT' | 'YENI_VARYANT' | 'YENI_MODEL';
   kartDurum?: 'KART_VAR' | 'KART_ACILDI' | 'BILGI_EKSIK' | 'HATA';
   kartMesaj?: string;
+  /** Ürün Girişi'nde bu kaleme bağlanıp gelen adetler (sunucu yazar; formdan değiştirilemez) */
+  girisler?: { girisNo: string; faturaNo?: string; adet: number; tarih: string }[];
+  gelen?: number;
 };
 
 const SIPARIS_DURUMLARI = ['TASLAK', 'VERILDI', 'TAMAMLANDI', 'IPTAL'];
@@ -332,6 +335,12 @@ export async function siparisFormuKaydet(g: {
     const mevcut = await prisma.satinAlmaSiparis.findUnique({ where: { id: g.id } });
     if (!mevcut) throw new Error('Sipariş formu bulunamadı');
     if (['TAMAMLANDI', 'IPTAL'].includes(mevcut.durum)) throw new Error('Tamamlanan/iptal edilen form değiştirilemez');
+    // Gelen adet bilgisi sunucudaki kayıttan korunur
+    const eski = new Map(((mevcut.kalemler as any[]) ?? []).map((k) => [String(k?.key), k]));
+    for (const k of kalemler) {
+      const e = eski.get(k.key);
+      if (e?.girisler?.length) { k.girisler = e.girisler; k.gelen = Number(e.gelen) || 0; }
+    }
   }
   kalemler = await kartlariAc(g.lokasyon, kalemler);
   const aciklama = [g.aciklama?.trim(), g.beklenenTarih ? `[beklenen:${g.beklenenTarih}]` : ''].filter(Boolean).join(' ').slice(0, 500) || null;
@@ -368,4 +377,89 @@ export async function siparisFormuDurum(id: string, durum: string) {
     where: { id },
     data: { durum, ...(durum === 'VERILDI' && !s.verildi ? { verildi: new Date() } : {}) },
   });
+}
+
+// ───────────────────────── Ürün Girişi ile eşleştirme ─────────────────────────
+// 07.12.2026 — Ürün Girişi ekranında "📦 Bu firmadan beklenen sipariş formları" paneli.
+
+export async function bekleyenFormlar() {
+  const list = await prisma.satinAlmaSiparis.findMany({
+    where: { durum: { in: ['TASLAK', 'VERILDI'] } },
+    orderBy: { createdAt: 'desc' },
+    take: 300,
+  });
+  const ids = [...new Set(list.flatMap((f) => ((f.kalemler as any[]) ?? []).map((k) => Number(k?.varyantId) || 0)).filter((x) => x > 0))];
+  const urun = new Map<number, { tmplId: number; ad: string; barkod: string | null }>();
+  for (let i = 0; i < ids.length; i += 300) {
+    const r = (await execute('product.product', 'read', [ids.slice(i, i + 300)], { fields: ['id', 'product_tmpl_id', 'display_name', 'barcode'], ...CTX }).catch(() => [])) as any[];
+    for (const p of r) urun.set(p.id, { tmplId: p.product_tmpl_id?.[0] ?? 0, ad: p.display_name, barkod: p.barcode || null });
+  }
+  return list.map((f) => ({
+    id: f.id,
+    no: f.no,
+    lokasyon: f.lokasyon,
+    tedarikciId: f.tedarikciId,
+    tedarikciAdi: f.tedarikciAdi,
+    durum: f.durum,
+    kaynak: f.kaynak,
+    createdAt: f.createdAt,
+    kalemler: ((f.kalemler as any[]) ?? []).map((k, i) => {
+      const vid = Number(k?.varyantId) || 0;
+      const u = urun.get(vid);
+      const adet = Number(k?.adet) || 0;
+      const gelen = Number(k?.gelen) || 0;
+      return {
+        key: String(k?.key ?? `i${i}`),
+        varyantId: vid,
+        tmplId: u?.tmplId ?? null,
+        odooAd: u?.ad ?? null,
+        urunAdi: String(k?.urunAdi ?? ''),
+        nitelik: String(k?.nitelik ?? ''),
+        barkod: u?.barkod ?? (k?.barkod ? String(k.barkod) : null),
+        adet,
+        gelen,
+        kalan: Math.max(0, adet - gelen),
+      };
+    }),
+  }));
+}
+
+/** Ürün girişi başarılı olunca: forma bağlı satırların adedini forma işler. Aynı giriş no iki kez işlenmez. */
+export async function formTeslimIsle(input: { girisNo: string; faturaNo?: string; satirlar: any[] }) {
+  const girisNo = String(input.girisNo ?? '').trim();
+  if (!girisNo) return [];
+  const toplam = new Map<string, Map<string, number>>();
+  for (const s of input.satirlar ?? []) {
+    const b = s?.formBag;
+    if (!b?.formId || !b?.kalemKey) continue;
+    const m = toplam.get(String(b.formId)) ?? new Map<string, number>();
+    m.set(String(b.kalemKey), (m.get(String(b.kalemKey)) ?? 0) + (Number(s.miktar) || 0));
+    toplam.set(String(b.formId), m);
+  }
+  const sonuc: { formNo: number; adet: number; durum: string }[] = [];
+  for (const [formId, kalemAdet] of toplam) {
+    const f = await prisma.satinAlmaSiparis.findUnique({ where: { id: formId } });
+    if (!f || f.durum === 'IPTAL') continue;
+    const kalemler = ((f.kalemler as any[]) ?? []).map((k) => ({ ...k }));
+    let islenen = 0;
+    for (const k of kalemler) {
+      const adet = kalemAdet.get(String(k.key));
+      if (!adet) continue;
+      const g: any[] = Array.isArray(k.girisler) ? k.girisler : [];
+      if (g.some((x) => x?.girisNo === girisNo)) continue;
+      g.push({ girisNo, faturaNo: input.faturaNo || undefined, adet, tarih: new Date().toISOString() });
+      k.girisler = g;
+      k.gelen = g.reduce((a, x) => a + (Number(x?.adet) || 0), 0);
+      islenen += adet;
+    }
+    if (!islenen) continue;
+    const hepsiGeldi = kalemler.every((k) => (Number(k.gelen) || 0) >= (Number(k.adet) || 0));
+    const durum = hepsiGeldi ? 'TAMAMLANDI' : 'VERILDI';
+    await prisma.satinAlmaSiparis.update({
+      where: { id: formId },
+      data: { kalemler: kalemler as any, durum, ...(f.verildi ? {} : { verildi: new Date() }) },
+    });
+    sonuc.push({ formNo: f.no, adet: islenen, durum });
+  }
+  return sonuc;
 }

@@ -55,6 +55,7 @@ type Kalem = {
   tip?: 'MEVCUT' | 'YENI_VARYANT' | 'YENI_MODEL'
   kartDurum?: 'KART_VAR' | 'KART_ACILDI' | 'BILGI_EKSIK' | 'HATA'
   kartMesaj?: string
+  gelen?: number
 }
 type Form = {
   id?: string
@@ -416,7 +417,8 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
                       ) : k.barkod}
                     </td>
                     <td style={td}><input type="number" min={1} value={k.adet} disabled={kilitli} style={{ ...kucuk, width: 56 }}
-                      onChange={(e) => kalemGuncelle(k.key, { adet: Math.max(1, Number(e.target.value) || 1) })} /></td>
+                      onChange={(e) => kalemGuncelle(k.key, { adet: Math.max(1, Number(e.target.value) || 1) })} />
+                      {k.gelen ? <div style={{ fontSize: 11, color: '#166534' }}>gelen {k.gelen}</div> : null}</td>
                     <td style={td}>{!kilitli ? <input value={k.fiyat ?? ''} placeholder="—" onChange={(e) => kalemGuncelle(k.key, { fiyat: Number(e.target.value.replace(',', '.')) || undefined })} style={{ ...kucuk, width: 70 }} /> : (k.fiyat ? tl(k.fiyat) : '—')}</td>
                     <td style={td}>{!kilitli ? <input value={k.maliyet ?? ''} placeholder="—" onChange={(e) => kalemGuncelle(k.key, { maliyet: Number(e.target.value.replace(',', '.')) || undefined })} style={{ ...kucuk, width: 70 }} /> : (k.maliyet ? tl(k.maliyet) : '—')}</td>
                     <td style={{ ...td, fontSize: 12, minWidth: 130 }}>
@@ -474,7 +476,8 @@ function Siparisler({ onAc }: { onAc: (sp: SiparisKayit) => void }) {
                 <td style={{ padding: '6px 8px' }}>{new Date(sp.createdAt).toLocaleDateString('tr-TR')}</td>
                 <td style={{ padding: '6px 8px' }}>{sp.tedarikciAdi || '—'}</td>
                 <td style={{ padding: '6px 8px' }}>{sp.lokasyon === 'ANADEPO' ? 'ANA DEPO' : sp.lokasyon}</td>
-                <td style={{ padding: '6px 8px' }}>{ks.length} satır · {ks.reduce((a, k) => a + (Number(k.adet) || 0), 0)} adet</td>
+                <td style={{ padding: '6px 8px' }}>{ks.length} satır · {ks.reduce((a, k) => a + (Number(k.adet) || 0), 0)} adet
+                  {ks.some((k) => Number(k.gelen) > 0) ? <span style={{ color: '#166534' }}> · gelen {ks.reduce((a, k) => a + (Number(k.gelen) || 0), 0)}</span> : null}</td>
                 <td style={{ padding: '6px 8px', color: eksik ? '#9a3412' : '#9ca3af' }}>{eksik || '—'}</td>
                 <td style={{ padding: '6px 8px' }}>{DURUM_AD[sp.durum] ?? sp.durum}</td>
                 <td style={{ padding: '6px 8px', color: '#6b7280' }}>{sp.kaynak === 'FORM' ? 'Sipariş formu' : sp.kaynak === 'ZIYARET' ? 'Firma ziyareti' : sp.kaynak}</td>

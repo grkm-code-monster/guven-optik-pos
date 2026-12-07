@@ -3324,6 +3324,15 @@ router.get('/urun-giris-siparisler', async (_req: Request, res: Response) => {
     return res.status(500).json({ error: e instanceof Error ? e.message : 'Siparişler okunamadı' });
   }
 });
+// 07.12.2026 — açık sipariş formları (Sipariş Yönetimi) — Ürün Girişi'nde faturayla eşleştirme
+router.get('/urun-giris-formlar', async (_req: Request, res: Response) => {
+  try {
+    const { bekleyenFormlar } = await import('./siparis-yonetimi.service');
+    return res.json({ data: await bekleyenFormlar() });
+  } catch (e) {
+    return res.status(500).json({ error: e instanceof Error ? e.message : 'Sipariş formları okunamadı' });
+  }
+});
 // 19.11.2026 — yanlış ürün girişine bağlanmış siparişi yeniden aç (stok hareketine dokunmaz)
 router.post('/urun-giris-siparisler/:id/yeniden-ac', async (req: Request, res: Response) => {
   try {
@@ -3513,6 +3522,12 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
           lotList,
           lotIdBul: (ad: string) => cakisanLotlar.get(ad) ?? null,
         });
+        try {
+          const { formTeslimIsle } = await import('./siparis-yonetimi.service');
+          tamam.sonuclar.formTeslim = await formTeslimIsle({ girisNo: String(girisNo ?? ''), faturaNo: String(faturaNo ?? ''), satirlar: satirList });
+        } catch (fe) {
+          tamam.hatalar.push(`Sipariş formuna işlenemedi: ${fe instanceof Error ? fe.message : String(fe)}`);
+        }
         return res.json({ success: true, stokGirisiBasarili: true, zatenVardi: true, sonuclar: tamam.sonuclar, hatalar: tamam.hatalar });
       }
       if (cakisanlar.length) {
@@ -4014,6 +4029,16 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
           console.error('[urun-giris] dağıtım hatası:', msg);
           hatalar.push(`Mağaza/sipariş dağıtımı yapılamadı (ürünler depoda): ${msg.slice(0, 200)}`);
         }
+      }
+    }
+
+    // 07.12.2026 — sipariş formuna bağlı satırlar: gelen adet forma işlenir (hata girişi geri almaz)
+    if (success) {
+      try {
+        const { formTeslimIsle } = await import('./siparis-yonetimi.service');
+        sonuclar.formTeslim = await formTeslimIsle({ girisNo: String(girisNo ?? ''), faturaNo: String(faturaNo ?? ''), satirlar: satirList });
+      } catch (fe) {
+        hatalar.push(`Sipariş formuna işlenemedi: ${fe instanceof Error ? fe.message : String(fe)}`);
       }
     }
 

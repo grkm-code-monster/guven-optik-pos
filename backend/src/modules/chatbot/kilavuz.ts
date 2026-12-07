@@ -296,7 +296,7 @@ Yönetim Paneli → DEPO → "Sipariş Yönetimi". Firmaya verilecek siparişin 
 6) "Firmaya iletildi" ile durum işaretlenir; "İptal et" ile iptal edilir.
 "Siparişler" sekmesi: tüm sipariş formları (firma ziyareti siparişleri dahil) durumlarıyla listelenir; "Aç / düzenle" ile forma dönülür. Gelen/İptal olanlar değiştirilemez.
 - Form sayfa kapansa da kaybolmaz (aynı bilgisayarda taslak tutulur).
-- Fatura gelince Ürün Girişi'nde bu sipariş formunu seçip eşleştirme sonraki aşamada gelecek.`,
+- Fatura gelince: Depo → Ürün Girişi'nde satırlar adımında mavi "📦 Bu firmadan beklenen sipariş formları" kutusu çıkar (seçilen carinin açık formları üstte). "Faturayla eşleştir" faturadaki satırları formdaki ürünlerle (aynı ürün kartı / barkod) bağlar ve faturada olmayan kalemleri söyler. Tek satır için satırda "📦 Form?" deyip kutudan kalemi seçin. Giriş tamamlanınca gelen adet forma işlenir; hepsi gelince form "Geldi" olur.`,
   },
   {
     id: 'yonetim-paneli',

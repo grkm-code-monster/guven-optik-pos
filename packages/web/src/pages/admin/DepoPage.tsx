@@ -47,6 +47,7 @@ import ExcelEnvanterImportTab from '../../components/depo/ExcelEnvanterImportTab
 import CamEnvanteriImportTab from '../../components/depo/CamEnvanteriImportTab'
 import MusteriSiparisPaneli, { type SiparisAday, type SiparisBag } from '../../components/depo/MusteriSiparisPaneli'
 import UtsBekleyenPaneli from '../../components/depo/UtsBekleyenPaneli'
+import SiparisFormuPaneli, { type FormAday, type FormKalemAday, type FormBag } from '../../components/depo/SiparisFormuPaneli'
 import { canSeeDepoTab, type AdminUserLite } from '../../constants/ekYetki'
 
 // ── Sabitler ─────────────────────────────────────────────────
@@ -1882,6 +1883,8 @@ type FaturaSatiri = {
   eslesti: boolean
   /** 14.11.2026 — müşteri siparişine bağ (varsa ürün müşterinin mağazasına gider) */
   siparisBag?: SiparisBag | null
+  /** 07.12.2026 — Sipariş Yönetimi formundaki kaleme bağ (gelen adet forma işlenir) */
+  formBag?: FormBag | null
 }
 
 type EslestirmeAlanlari = Pick<
@@ -2486,6 +2489,10 @@ function UrunGirisTab() {
   const [musteriSiparisleri, setMusteriSiparisleri] = useState<SiparisAday[]>([])
   const [musteriSiparisYukleniyor, setMusteriSiparisYukleniyor] = useState(false)
   const [musteriSiparisHata, setMusteriSiparisHata] = useState<string | null>(null)
+  const [siparisFormlari, setSiparisFormlari] = useState<FormAday[]>([])
+  const [formYukleniyor, setFormYukleniyor] = useState(false)
+  const [formHata, setFormHata] = useState<string | null>(null)
+  const [formSatirId, setFormSatirId] = useState<string | null>(null)
   const [bagSatirId, setBagSatirId] = useState<string | null>(null)
   const [kartListesi, setKartListesi] = useState<SiparisAday[]>([])
   const [kartBasilan, setKartBasilan] = useState<Set<string>>(new Set())
@@ -3800,6 +3807,121 @@ function UrunGirisTab() {
     }))
   }
 
+  // ── 07.12.2026 — Sipariş Yönetimi formları ile eşleştirme ──
+  const siparisFormlariniYukle = useCallback(async () => {
+    setFormYukleniyor(true)
+    setFormHata(null)
+    try {
+      const r = await adminApi.get('/admin/urun-giris-formlar')
+      setSiparisFormlari(r.data?.data ?? [])
+    } catch (e: any) {
+      setFormHata(e?.response?.data?.error ?? 'Sipariş formları okunamadı')
+    } finally {
+      setFormYukleniyor(false)
+    }
+  }, [])
+  useEffect(() => {
+    if (adim === 'satirlar') void siparisFormlariniYukle()
+  }, [adim, siparisFormlariniYukle])
+
+  const formKullanim = useMemo(() => {
+    const m = new Map<string, number>()
+    const no = new Map<string, number[]>()
+    satirlar.forEach((x, i) => {
+      if (!x.formBag) return
+      const k = `${x.formBag.formId}|${x.formBag.kalemKey}`
+      m.set(k, (m.get(k) ?? 0) + (x.miktar || 0))
+      no.set(k, [...(no.get(k) ?? []), i + 1])
+    })
+    return { m, no }
+  }, [satirlar])
+
+  function formBagUygula(satir: FaturaSatiri, f: FormAday, k: FormKalemAday, urunuDegistir: boolean): FaturaSatiri {
+    const bag: FormBag = { formId: f.id, formNo: f.no, kalemKey: k.key, urunAdi: k.odooAd ?? k.urunAdi, formdanEslesti: false }
+    if (!urunuDegistir || !k.varyantId || !k.tmplId) return { ...satir, formBag: bag }
+    return {
+      ...satir,
+      formBag: { ...bag, formdanEslesti: true },
+      bizimUrunId: String(k.tmplId),
+      bizimUrunAdi: k.odooAd ?? k.urunAdi,
+      bizimUrunOdooId: k.tmplId,
+      bizimUrunProductId: k.varyantId,
+      bizimUrunBarkod: k.barkod ?? undefined,
+      varyantEtiketi: k.nitelik || undefined,
+      eslesti: true,
+    }
+  }
+
+  const ayniUrun = (x: FaturaSatiri, k: FormKalemAday) =>
+    Boolean((k.varyantId && x.bizimUrunProductId && Number(x.bizimUrunProductId) === k.varyantId)
+      || (k.barkod && x.bizimUrunBarkod && x.bizimUrunBarkod.trim() === k.barkod))
+
+  function satiraFormBagla(f: FormAday, k: FormKalemAday) {
+    const satir = satirlar.find((x) => x.id === formSatirId)
+    if (!satir) return
+    let kul = 0
+    for (const x of satirlar) if (x.formBag?.formId === f.id && x.formBag.kalemKey === k.key && x.id !== satir.id) kul += x.miktar || 0
+    const kalan = k.kalan - kul
+    if ((satir.miktar || 1) > kalan) {
+      setEslestirmeMesaj({ tip: 'warn', text: `Form #${f.no} bu kalemde kalan ${Math.max(0, kalan)} adet var, satır ${satir.miktar} adet. Fazlası siparişte yok — satırı bölün ya da fazlasını formsuz bırakın.` })
+      return
+    }
+    if (satir.eslesti && satir.bizimUrunOdooId && !ayniUrun(satir, k)) {
+      const ok = window.confirm(
+        `DİKKAT — ürünler farklı:\n\nFaturadaki satır: ${satir.tedarikciUrunAdi}\nBizim ürün: ${satir.bizimUrunAdi}\n\nForm #${f.no} kalemi: ${k.odooAd ?? k.urunAdi}\n\nTamam derseniz forma bağlanır, ürün FATURADAKİ GİBİ kalır.`,
+      )
+      if (!ok) return
+      setSatirlar((prev) => prev.map((x) => (x.id === satir.id ? formBagUygula(x, f, k, false) : x)))
+    } else {
+      setSatirlar((prev) => prev.map((x) => (x.id === satir.id ? formBagUygula(x, f, k, !x.eslesti) : x)))
+    }
+    setEslestirmeMesaj({
+      tip: k.varyantId || satir.eslesti ? 'ok' : 'warn',
+      text: k.varyantId || satir.eslesti
+        ? `Satır Form #${f.no} kalemine bağlandı — ${k.odooAd ?? k.urunAdi}`
+        : `Satır Form #${f.no} kalemine bağlandı. Bu kalemin kartı açılmamış — "Bizim Ürünümüz"ü elle seçin.`,
+    })
+    setFormSatirId(null)
+  }
+
+  function formuFaturaylaEslestir(f: FormAday) {
+    const yerel = new Map(f.kalemler.map((k) => [k.key, k.kalan - (formKullanim.m.get(`${f.id}|${k.key}`) ?? 0)]))
+    let baglanan = 0
+    const yeni = satirlar.map((x) => {
+      if (x.formBag) return x
+      const kod = (x.tedarikciKodu ?? '').trim()
+      const ad = x.tedarikciUrunAdi ?? ''
+      const k = f.kalemler.find((kk) => (yerel.get(kk.key) ?? 0) >= (x.miktar || 1) && (
+        ayniUrun(x, kk)
+        || (!x.eslesti && !!kk.barkod && kk.barkod.length >= 8 && (kod === kk.barkod || ad.includes(kk.barkod)))
+      ))
+      if (!k) return x
+      yerel.set(k.key, (yerel.get(k.key) ?? 0) - (x.miktar || 1))
+      baglanan++
+      return formBagUygula(x, f, k, !x.eslesti)
+    })
+    setSatirlar(yeni)
+    setFormSatirId(null)
+    const gelmeyen = f.kalemler.filter((k) => (yerel.get(k.key) ?? 0) > 0)
+    setEslestirmeMesaj({
+      tip: gelmeyen.length || !baglanan ? 'warn' : 'ok',
+      text: `Form #${f.no}: ${baglanan} satır eşleşti.`
+        + (gelmeyen.length ? ` Formda olup faturada bulunmayan ${gelmeyen.length} kalem: ${gelmeyen.slice(0, 5).map((k) => k.odooAd ?? k.urunAdi).join(' · ')}${gelmeyen.length > 5 ? ' …' : ''}.` : ' Formdaki her şey faturada var.')
+        + ' Eşleşmeyen satırlarda "📦 Form?" ile elle bağlayabilirsiniz.',
+    })
+  }
+
+  function formBagKaldir(satirId: string) {
+    setSatirlar((prev) => prev.map((x) => {
+      if (x.id !== satirId || !x.formBag) return x
+      const temiz: FaturaSatiri = { ...x, formBag: null }
+      if (x.formBag.formdanEslesti) {
+        return { ...temiz, bizimUrunId: null, bizimUrunAdi: '', bizimUrunOdooId: null, bizimUrunProductId: null, bizimUrunBarkod: undefined, varyantEtiketi: undefined, eslesti: false }
+      }
+      return temiz
+    }))
+  }
+
   async function onerileriGetir(liste?: FaturaSatiri[]) {
     const kaynak = (liste ?? satirlar).filter((x) => !x.eslesti && x.tedarikciUrunAdi.trim())
     if (!kaynak.length) { setOneriMap({}); return }
@@ -4331,6 +4453,9 @@ function UrunGirisTab() {
           for (const b of s.siparisBaglari) {
             mesajlar.push(`${b.transfer === 'HATA' ? '⚠️' : '✓'} 👤 ${b.musteriAdi}: ${b.adet} adet — ${b.mesaj}${b.tamamlandi && b.transfer !== 'HATA' ? ' · sipariş "geldi" yapıldı, mağazaya bildirildi' : ''}`)
           }
+        }
+        if (Array.isArray(s.formTeslim)) {
+          for (const t of s.formTeslim) mesajlar.push(`✓ 📦 Sipariş formu #${t.formNo}: ${t.adet} adet işlendi${t.durum === 'TAMAMLANDI' ? ' · formun hepsi geldi' : ' · kalanı bekleniyor'}`)
         }
         if (Array.isArray(s.lokasyonTransferleri)) {
           for (const t of s.lokasyonTransferleri) mesajlar.push(`${t.basarili ? '✓' : '⚠️'} ${t.lokasyon}: ${t.adet} adet — ${t.mesaj}`)
@@ -5499,6 +5624,20 @@ function UrunGirisTab() {
             onYenidenAc={(sp) => void siparisiYenidenAc(sp)}
           />
 
+          <SiparisFormuPaneli
+            formlar={siparisFormlari}
+            yukleniyor={formYukleniyor}
+            hata={formHata}
+            kullanilan={formKullanim.m}
+            satirNo={formKullanim.no}
+            firmaIdleri={[cariId, fizikiTedarikciId]}
+            firmaIpucu={`${cariAdi} ${fizikiTedarikciAdi}`}
+            aktifSatirAdi={formSatirId ? (satirlar.find((x) => x.id === formSatirId)?.tedarikciUrunAdi || `Satır ${satirlar.findIndex((x) => x.id === formSatirId) + 1}`) : null}
+            onSatiraBagla={satiraFormBagla}
+            onFormuEslestir={formuFaturaylaEslestir}
+            onYenile={() => void siparisFormlariniYukle()}
+          />
+
           <div style={{ overflowX: 'auto', marginBottom: 12 }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1000 }}>
               <thead>
@@ -5575,9 +5714,20 @@ function UrunGirisTab() {
                             </div>
                           </div>
                         ) : (
-                          <button type="button" onClick={() => setBagSatirId(bagSatirId === s.id ? null : s.id)}
+                          <button type="button" onClick={() => { setBagSatirId(bagSatirId === s.id ? null : s.id); setFormSatirId(null) }}
                             style={{ width: '100%', padding: '6px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: 'pointer', border: `1px solid ${bagSatirId === s.id ? '#7c3aed' : '#e5e7eb'}`, backgroundColor: bagSatirId === s.id ? '#ede9fe' : 'white', color: bagSatirId === s.id ? '#5b21b6' : '#6b7280' }}>
                             {bagSatirId === s.id ? '👤 müşteri seçin ↑' : '👤 Kime? (stok)'}
+                          </button>
+                        )}
+                        {s.formBag ? (
+                          <div style={{ fontSize: 11, backgroundColor: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 6, padding: '4px 6px', marginTop: 4 }}>
+                            <span style={{ fontWeight: 800, color: '#1e40af' }}>📦 Form #{s.formBag.formNo}</span>
+                            <button type="button" onClick={() => formBagKaldir(s.id)} title="Form bağını kaldır" style={{ marginLeft: 6, border: 'none', background: 'none', color: '#991b1b', cursor: 'pointer', fontWeight: 900 }}>✕</button>
+                          </div>
+                        ) : (
+                          <button type="button" onClick={() => { setFormSatirId(formSatirId === s.id ? null : s.id); setBagSatirId(null) }}
+                            style={{ width: '100%', marginTop: 4, padding: '5px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: 'pointer', border: `1px solid ${formSatirId === s.id ? '#2563eb' : '#e5e7eb'}`, backgroundColor: formSatirId === s.id ? '#dbeafe' : 'white', color: formSatirId === s.id ? '#1e40af' : '#6b7280' }}>
+                            {formSatirId === s.id ? '📦 form kalemi seçin ↑' : '📦 Form?'}
                           </button>
                         )}
                       </td>
