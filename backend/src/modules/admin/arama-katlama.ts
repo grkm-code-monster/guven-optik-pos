@@ -52,7 +52,9 @@ function degerler(): Promise<Deger[]> {
     return rows.map((r) => ({
       id: r.id,
       ad: katla(r.name),
-      model: Array.isArray(r.attribute_id) && katla(r.attribute_id[1]).trim() === 'MODEL',
+      // 08.12.2026 — model niteliği birden çok adla var: "MODEL", "MODEL (Çoklu)" (değerlerin çoğu burada),
+      // "FAZ1_DYN_…_MODEL". Adında MODEL geçen hepsi model sayılır.
+      model: Array.isArray(r.attribute_id) && katla(r.attribute_id[1]).includes('MODEL'),
     }));
   })();
   degerOnbellek = { t: Date.now(), p };
