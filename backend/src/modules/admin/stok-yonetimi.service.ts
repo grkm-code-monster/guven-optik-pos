@@ -1,3 +1,4 @@
+import { degerIdleriKatlanmis, sablonIdleriKatlanmis } from './arama-katlama';
 import { prisma } from '../../database/prisma';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import {
@@ -82,14 +83,23 @@ async function stokVaryantEslesmesi(
     })) ?? [];
     return rows.map((r: { id: number }) => r.id).filter(Boolean);
   };
+  // 08.12.2026 — Türkçe/İngilizce harf farkı yok sayılır (arama-katlama). "Model Ara" yalnızca
+  // MODEL niteliğinde ve iç ref'te arar — önceden barkodda da arıyordu ("104" → barkodu …22104 olan
+  // 2228AG çıkıyordu) ve renk/ölçü değerlerine de bakıyordu.
   const kosulGrubu = async (k: string, adDahil: boolean): Promise<unknown[]> => {
     const kosullar: unknown[] = [];
     for (const b of trBicimler(k)) {
-      if (adDahil) kosullar.push(['name', 'ilike', b]);
-      kosullar.push(['barcode', 'ilike', b], ['default_code', 'ilike', b]);
+      if (adDahil) kosullar.push(['name', 'ilike', b], ['barcode', 'ilike', b]);
+      kosullar.push(['default_code', 'ilike', b]);
     }
-    const ptav = await ptavIdleri(k);
-    if (ptav.length) kosullar.push(['product_template_attribute_value_ids', 'in', ptav]);
+    if (adDahil) {
+      const ptav = await ptavIdleri(k);
+      if (ptav.length) kosullar.push(['product_template_attribute_value_ids', 'in', ptav]);
+      const sab = await sablonIdleriKatlanmis(k);
+      if (sab.length) kosullar.push(['product_tmpl_id', 'in', sab]);
+    }
+    const deg = await degerIdleriKatlanmis(k, !adDahil);
+    if (deg.length) kosullar.push(['product_template_attribute_value_ids.product_attribute_value_id', 'in', deg]);
     return [...Array(kosullar.length - 1).fill('|'), ...kosullar];
   };
 
@@ -1046,6 +1056,11 @@ async function stokKontrolAramaUrunleri(q: string | undefined, model: string | u
     const kosullar: unknown[] = [];
     for (const b of trBicimler(k)) kosullar.push(['name', 'ilike', b], ['default_code', 'ilike', b]);
     kosullar.push(['barcode', 'ilike', k]);
+    // 08.12.2026 — Türkçe/İngilizce harf farkı yok sayılır
+    const sab = await sablonIdleriKatlanmis(k);
+    if (sab.length) kosullar.push(['product_tmpl_id', 'in', sab]);
+    const deg = await degerIdleriKatlanmis(k);
+    if (deg.length) kosullar.push(['product_template_attribute_value_ids.product_attribute_value_id', 'in', deg]);
     const gs1 = k.match(/^\(?01\)?(\d{14})/);
     if (gs1) kosullar.push(['barcode', 'in', [gs1[1], gs1[1].replace(/^0+/, '')]]);
     const ptav = await ptavIdleri(k);
@@ -1062,9 +1077,10 @@ async function stokKontrolAramaUrunleri(q: string | undefined, model: string | u
     if (!(sonuc as Set<number> | null)?.size) return [];
   }
   if (modelTerm) {
+    // 08.12.2026 — Model kutusu yalnızca MODEL niteliğinde (+ iç ref) arar; renk/ölçü/barkod değil
     const kosullar: unknown[] = trBicimler(modelTerm).map((b) => ['default_code', 'ilike', b]);
-    const ptav = await ptavIdleri(modelTerm);
-    if (ptav.length) kosullar.push(['product_template_attribute_value_ids', 'in', ptav]);
+    const deg = await degerIdleriKatlanmis(modelTerm, true);
+    if (deg.length) kosullar.push(['product_template_attribute_value_ids.product_attribute_value_id', 'in', deg]);
     kesis(await urunAra(kosullar));
   }
   return [...((sonuc as Set<number> | null) ?? new Set<number>())];

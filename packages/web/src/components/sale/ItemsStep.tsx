@@ -126,17 +126,21 @@ function stokCamAramaTerimi(sph: number, cyl: number): string {
  *  token AND filtresi SPH==CYL durumunda yanlış pozitif üretiyordu (bkz. yukarı
  *  yorum), bu fonksiyon o sorunu client-side'da kesin olarak kapatır. */
 function terimBirebirGeciyorMu(u: TransferUrun, terim: string): boolean {
-  const hay = `${u.ad ?? ''} ${u.varyant ?? ''}`
-  return hay.includes(terim)
+  // 08.12.2026 — metin değil SAYI karşılaştırması: silindiri 0 olan reçetede terim "-0200 0000",
+  // ürün adı ise "-0200 -0000" — metin olarak hiç tutmuyor, öneri listesi boş kalıyordu.
+  const [ts, tc] = terim.trim().split(/\s+/)
+  const uSph = parseStokCamSph(u.ad ?? '')
+  const uCyl = parseStokCamCyl(u.ad ?? '')
+  if (uSph === null || uCyl === null || ts == null || tc == null) return false
+  return diyoptriEsit(uSph, parseInt(ts, 10) / 100) && diyoptriEsit(uCyl, parseInt(tc, 10) / 100)
 }
 
 /** "1.56 Blue -0200 -0200" gibi bir üründen, sondaki "SPH CYL" terimini
  *  atarak marka/seri adını ("1.56 Blue") çıkarır — reçete öneri sonuçlarını
  *  marka bazında gruplamak için kullanılır. */
-function stokCamMarkaCikar(u: TransferUrun, terim: string): string {
-  const ad = u.ad ?? ''
-  const sonEk = ` ${terim}`
-  return ad.endsWith(sonEk) ? ad.slice(0, -sonEk.length) : ad
+function stokCamMarkaCikar(u: TransferUrun, _terim: string): string {
+  // 08.12.2026 — sondaki "SPH CYL" sayılarını at ("-0000" / "0000" farkından etkilenmez)
+  return (u.ad ?? '').replace(/\s*-?\d{4}\s+-?0?\d{3,4}\s*$/, '').trim() || (u.ad ?? '')
 }
 
 type OneriTarafKey = 'uzak_r' | 'uzak_l' | 'yakin_r' | 'yakin_l'

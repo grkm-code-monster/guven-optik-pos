@@ -117,6 +117,9 @@ Adımlar:
    - SPH -0.75 → -0075 · SPH -2.00 → -0200 · SPH +1.25 → 0125 · SPH 0 → 0000
    - CYL her zaman eksi yazılır: CYL -0.50 → -0050 · silindir yoksa -0000
    - Örnek: SPH -0.75 CYL -0.50 için "-0075 -0050" yazın. İnceliği de belirtmek için "1.61 -0075 -0050".
+   - İKİ numara yazarsanız (SPH CYL) sadece o cam gelir: "-0200 0000" → yalnız -2.00 / 0.00 (+2.00 ya da başka silindir gelmez). "0000" ile "-0000" aynıdır.
+   - TEK numara yazarsanız ("0200") SPH'de ya da CYL'de 2.00 olan bütün camlar, bütün cam türlerinden gelir (Org, Org Et, Blue…). İşaretli yazarsanız ("-0200") sadece eksiler gelir.
+   - Başına cam türünü yazarsanız ("1.56 Blue -0200 0000") sadece o türün camları gelir.
 4) Kolay yol: Müşteriye reçete girildiyse cam ekranında "✦ Reçeteye göre öneri göster"e basın. Sistem sağ ve sol göz için uygun stok camları kendisi bulur (artı silindirli reçetenin karşılığını da arar).
 Bulamıyorsanız:
 - "-0.75" ya da "-0,75" gibi noktalı/virgüllü yazmayın; "-0075" yazın. "+" işareti koymayın.

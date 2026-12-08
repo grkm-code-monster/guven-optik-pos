@@ -707,6 +707,42 @@ function buildAllTokenDomain(tokens) {
 function searchTokenlariAyikla(term) {
     return String(term ?? '').trim().split(/\s+/).filter(Boolean);
 }
+/** 08.12.2026 — Stok cam numarası kelimesi: 4 haneli, işaretli/işaretsiz ("-0200", "0200", "+0050"). */
+const STOK_CAM_SAYI_RE = /^[+-]?\d{4}$/;
+/** Ürün adındaki stok cam SPH/CYL'si ("1.56 Blue -0200 -0000" → -2.00 / 0.00); son geçen çift alınır. */
+function stokCamDegerleri(ad) {
+    const hepsi = [...String(ad ?? '').matchAll(/(?<!\d)([+-]?\d{4})[\s/,]+([+-]?\d{4})(?!\d)/g)];
+    if (!hepsi.length)
+        return null;
+    const m = hepsi[hepsi.length - 1];
+    return { sph: parseInt(m[1], 10) / 100, cyl: parseInt(m[2], 10) / 100 };
+}
+/** Stok cam numara kuralı:
+ *  - İki numara yazılırsa (SPH CYL): sadece BİREBİR o cam ("-0200 0000" = -2.00 / 0.00; "0000" ile "-0000" aynı).
+ *  - Tek numara yazılırsa: SPH'de ya da CYL'de o numara olan tüm camlar. İşaretsiz ("0200") → +/- ikisi de;
+ *    işaretli ("-0200") → sadece o işaret.
+ *  Numarası okunamayan (stok cam olmayan) ürünlerde eski "metinde geçsin" kuralı geçerli. */
+/** Stok cam tipi: addan numaralar atılmış hali ("1.56 Blue -0200 -0000" → "1.56 Blue") */
+function stokCamTipi(ad) {
+    return String(ad ?? '').replace(/\s*(?<!\d)[+-]?\d{4}[\s/,]+[+-]?\d{4}(?!\d).*$/, '').trim();
+}
+function stokCamNumaraUyar(sayiTokenlari, ad) {
+    if (!sayiTokenlari.length)
+        return null;
+    const d = stokCamDegerleri(ad);
+    if (!d)
+        return null;
+    const esit = (a, b) => Math.abs(a - b) < 0.001;
+    const deger = (t) => parseInt(t, 10) / 100;
+    if (sayiTokenlari.length >= 2) {
+        return esit(d.sph, deger(sayiTokenlari[0])) && esit(d.cyl, deger(sayiTokenlari[1]));
+    }
+    const t = sayiTokenlari[0];
+    const v = deger(t);
+    if (/^[+-]/.test(t))
+        return esit(d.sph, v) || esit(d.cyl, v);
+    return esit(Math.abs(d.sph), v) || esit(Math.abs(d.cyl), v);
+}
 /** "OTTO 203" gibi çok kelimeli aramada HER kelimenin (sırası önemsiz) ürün adı + varyant
  *  metninde (örn. "OTTO OPTİK ÇERÇEVE" + "203OO / C79M / 50") geçmesini zorunlu kılar. */
 function tokenlarinTumuGeciyorMu(tokens, ad, varyant) {
@@ -717,7 +753,12 @@ function tokenlarinTumuGeciyorMu(tokens, ad, varyant) {
 }
 async function searchUrunByNameCatalog(term, companyId, lokasyon, options) {
     const hasTerm = Boolean(term && String(term).trim());
-    const tokens = searchTokenlariAyikla(term);
+    const hamTokenlar = searchTokenlariAyikla(term);
+    // 08.12.2026 — stok cam numaraları: Odoo'da işaretsiz aranır ("-0200" yazılsa da "0200"; "0000" → "-0000"
+    // adlarını da bulsun), kesin kural (işaret, SPH/CYL sırası) aşağıda stokCamNumaraUyar ile uygulanır.
+    const sayiTokenlari = hamTokenlar.filter((t) => STOK_CAM_SAYI_RE.test(t));
+    const tokens = hamTokenlar.map((t) => (STOK_CAM_SAYI_RE.test(t) ? t.replace(/^[+-]/, '') : t));
+    const metinTokenlari = hamTokenlar.filter((t) => !STOK_CAM_SAYI_RE.test(t));
     // Terim boşken (sadece kategori seçilerek "kataloğu tara" modunda — örn. BAKIM ve
     // stok cam kategorileri) 50'lik sınır yetersiz kalıyordu: bir kategoride yüzlerce
     // şablon olabiliyor (bkz. toplu stok cam açma özelliği — tek kategoride 400+ ürün),
@@ -733,7 +774,9 @@ async function searchUrunByNameCatalog(term, companyId, lokasyon, options) {
     // tek başına doldurup diğer markaları (Org Et 1.56 vb.) gizlemesini
     // önlemeye yetecek kadar yüksek, ama enrichment'ı saniyeler içinde
     // bitirecek kadar düşük.
-    const RESULT_LIMIT = katalogBuyukKategoriMi(options) ? 300 : (hasTerm ? 50 : 300);
+    // 08.12.2026 — tek numara ("0200") tüm stok cam tiplerinde SPH+CYL aranınca 300 yetmeyebiliyor
+    // (6 tip × ~60 cam); numaralı stok cam aramasında 600.
+    const RESULT_LIMIT = katalogBuyukKategoriMi(options) ? (sayiTokenlari.length ? 600 : 300) : (hasTerm ? 50 : 300);
     const baseDomain = [
         ['type', 'in', catalogProductTypes(options)],
         ['active', '=', true],
@@ -856,9 +899,25 @@ async function searchUrunByNameCatalog(term, companyId, lokasyon, options) {
         return [];
     }
     const mapped = await mapVariantsBatchToTransferUrun(merged.slice(0, RESULT_LIMIT), companyId, lokasyon);
-    const sonFiltreli = tokens.length > 1
-        ? mapped.filter((u) => tokenlarinTumuGeciyorMu(tokens, u.ad, u.varyant))
-        : mapped;
+    // Yazılan cam tipi ("1.56 Blue") birebir bir tipse yalnız o tip gelir ("Plus 1.56 Blue" gelmez);
+    // birebir tip yoksa ("Blue", "Org") kelimeleri geçen tüm tipler gelir.
+    const metinKatli = turkishFoldBackend(metinTokenlari.join(' '));
+    const birebirTipVar = sayiTokenlari.length > 0 && metinKatli !== ''
+        && mapped.some((u) => stokCamDegerleri(u.ad) && turkishFoldBackend(stokCamTipi(u.ad)) === metinKatli);
+    const sonFiltreli = mapped.filter((u) => {
+        const camAd = stokCamDegerleri(u.ad) ? u.ad : `${u.ad ?? ''} ${u.varyant ?? ''}`;
+        const cam = stokCamNumaraUyar(sayiTokenlari, camAd);
+        if (cam === null)
+            return tokens.length > 1 ? tokenlarinTumuGeciyorMu(tokens, u.ad, u.varyant) : true;
+        if (!cam)
+            return false;
+        if (!metinTokenlari.length)
+            return true;
+        if (birebirTipVar)
+            return turkishFoldBackend(stokCamTipi(u.ad)) === metinKatli;
+        const hay = turkishFoldBackend(`${u.ad ?? ''} ${u.varyant ?? ''}`);
+        return metinTokenlari.every((t) => hay.includes(turkishFoldBackend(t)));
+    });
     return dedupeTransferUrunResults(sonFiltreli);
 }
 async function mapProductsKatalog(productIds, lotRows, companyId, lokasyon) {

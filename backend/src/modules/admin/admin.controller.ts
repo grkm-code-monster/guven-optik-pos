@@ -8,6 +8,7 @@ import { authenticate } from '../../middleware/authenticate';
 import { authorize, authorizeOrYetki } from '../../middleware/authorize';
 import { resolveAdminRouteAccess } from './ek-yetki';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
+import { degerIdleriKatlanmis, sablonIdleriKatlanmis } from './arama-katlama';
 import {
   findExistingCategoryMatch,
   OdooCategoryMatchError,
@@ -1263,6 +1264,11 @@ router.get('/stock', async (req: Request, res: Response) => {
         const gtin = gs1[1];
         kosullar.push(['product_id.barcode', 'in', [gtin, gtin.replace(/^0+/, '')]]);
       }
+      // 08.12.2026 — Türkçe/İngilizce harf farkı yok sayılır ("alligatör" = ALLIGATOR)
+      const sabK = await sablonIdleriKatlanmis(k);
+      if (sabK.length) kosullar.push(['product_id.product_tmpl_id', 'in', sabK]);
+      const degK = await degerIdleriKatlanmis(k);
+      if (degK.length) kosullar.push(['product_id.product_template_attribute_value_ids.product_attribute_value_id', 'in', degK]);
       const ptav = await ptavUrunleri(k);
       if (ptav.length) kosullar.push(['product_id', 'in', ptav]);
       const lotlar = await lotAra(k);
@@ -1271,9 +1277,10 @@ router.get('/stock', async (req: Request, res: Response) => {
     }
     const modelTerm = model ? String(model).trim() : '';
     if (modelTerm) {
+      // 08.12.2026 — Model kutusu yalnızca MODEL niteliğinde (+ iç ref) arar; renk/ölçü değerlerinde değil
       const kosullar: unknown[] = trBicimler(modelTerm).map((b) => ['product_id.default_code', 'ilike', b]);
-      const ptav = await ptavUrunleri(modelTerm);
-      if (ptav.length) kosullar.push(['product_id', 'in', ptav]);
+      const degM = await degerIdleriKatlanmis(modelTerm, true);
+      if (degM.length) kosullar.push(['product_id.product_template_attribute_value_ids.product_attribute_value_id', 'in', degM]);
       domain.push(...orla(kosullar));
     }
 
