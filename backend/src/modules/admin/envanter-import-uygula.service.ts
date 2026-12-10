@@ -463,7 +463,7 @@ export async function uygulaEnvanterImport(input: {
           if (Number(row.satisFiyati) > 0) yaz.lst_price = Number(row.satisFiyati);
           if (Number(row.maliyetFiyati) > 0) yaz.standard_price = Number(row.maliyetFiyati);
           // Barkod: kartta barkod YOKSA yazılır; mevcut barkod asla değiştirilmez.
-          if (row.barkod?.trim()) {
+          if (row.barkod?.trim() && !/^\(?01\)?\d{14}\(?21\)?/.test(row.barkod.trim())) {
             const [mv] = (await execute('product.product', 'read', [[varyantId]], { fields: ['barcode'], context: { active_test: false } })) as { barcode: string | false }[];
             if (!mv?.barcode) yaz.barcode = row.barkod.trim();
           }

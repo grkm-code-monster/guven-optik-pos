@@ -49,6 +49,8 @@ type Kalem = {
   renk?: string
   olcu?: string
   barkod?: string
+  /** 10.12.2026 — okutulan UTS karekodu: karta yazılmaz, Ürün Girişi'nde UTS olarak kullanılır */
+  uts?: string
   fiyat?: number
   maliyet?: number
   tur?: Tur
@@ -78,6 +80,12 @@ const LOKASYONLAR = ['ANADEPO', 'GVN1', 'GVN2', 'GVN3', 'GVN6', 'GVN9', 'GUVENP2
 const TASLAK_ANAHTAR = 'siparis-yonetimi-form-taslak'
 const BOS_FORM: Form = { lokasyon: 'ANADEPO', tedarikciId: null, tedarikciAdi: '', beklenenTarih: '', aciklama: '', kalemler: [] }
 const DURUM_AD: Record<string, string> = { TASLAK: 'Taslak', VERILDI: 'Firmaya iletildi', TAMAMLANDI: 'Geldi', IPTAL: 'İptal' }
+/** 10.12.2026 — UTS karekodu okutulduysa içinden GTIN'i barkod olarak ayırır (karekod barkod yerine karta yazılmasın) */
+function karekodAyir(deger: string): { barkod: string; uts?: string } {
+  const x = deger.trim()
+  const m = x.match(/^\(?01\)?(\d{14})\(?21\)?/)
+  return m && x.length > 20 ? { barkod: m[1], uts: x } : { barkod: x }
+}
 const yeniKey = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 const nitelikYaz = (k: Kalem) => [k.model, k.renk, k.olcu].filter(Boolean).join(' ')
 const kartTam = (k: Kalem) => Boolean(k.varyantId || (k.sablonAdi && k.kategori && k.model && k.renk && k.olcu && k.barkod))
@@ -262,14 +270,15 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
 
   function kalemEkle(k: Omit<Kalem, 'key'>) {
     setForm((f) => {
-      const i = k.varyantId ? f.kalemler.findIndex((x) => x.varyantId === k.varyantId) : -1
+      // UTS karekodlu her ürün ayrı satırda kalır (her birinin karekodu farklı)
+      const i = k.varyantId && !k.uts ? f.kalemler.findIndex((x) => x.varyantId === k.varyantId && !x.uts) : -1
       if (i >= 0) return { ...f, kalemler: f.kalemler.map((x, j) => (j === i ? { ...x, adet: x.adet + k.adet } : x)) }
       return { ...f, kalemler: [...f.kalemler, { ...k, key: yeniKey() }] }
     })
   }
 
   async function okutEkle() {
-    const b = okut.trim()
+    const { barkod: b, uts } = karekodAyir(okut)
     if (!b) return
     setHata(null)
     try {
@@ -278,12 +287,12 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
       if (u) {
         kalemEkle({
           varyantId: u.id, urunAdi: u.ad, adet: 1, marka: u.marka ?? undefined, kategori: u.kategori, sablonAdi: u.sablonAdi ?? undefined,
-          model: u.model ?? undefined, renk: u.renk ?? undefined, olcu: u.olcu ?? undefined, barkod: u.barkod,
+          model: u.model ?? undefined, renk: u.renk ?? undefined, olcu: u.olcu ?? undefined, barkod: u.barkod, uts,
           fiyat: u.fiyat || undefined, maliyet: u.maliyet || undefined, tip: 'MEVCUT', kartDurum: 'KART_VAR',
         })
         setBilgi(`Eklendi: ${u.ad}`)
       } else {
-        setGirisBarkod(b); setGirisAcik(true)
+        setGirisBarkod(uts ?? b); setGirisAcik(true)
         setBilgi('Barkod sistemde yok — ürünü aşağıdan tanımlayın.')
       }
       setOkut('')
@@ -411,10 +420,11 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
                     <td style={{ ...td, fontFamily: 'monospace' }}>
                       {duzenlenir ? (
                         <div style={{ display: 'flex', gap: 4 }}>
-                          <input value={k.barkod ?? ''} placeholder="barkod" onChange={(e) => kalemGuncelle(k.key, { barkod: e.target.value.trim() })} style={{ ...kucuk, width: 130, fontFamily: 'monospace' }} />
+                          <input value={k.barkod ?? ''} placeholder="barkod" onChange={(e) => { const a = karekodAyir(e.target.value); kalemGuncelle(k.key, a.uts ? { barkod: a.barkod, uts: a.uts } : { barkod: a.barkod }) }} style={{ ...kucuk, width: 130, fontFamily: 'monospace' }} />
                           {!k.barkod ? <button type="button" title="Otomatik barkod" style={{ ...btn, padding: '2px 6px', fontSize: 11 }} onClick={() => void otomatikBarkodVer(k.key)}>Oto</button> : null}
                         </div>
                       ) : k.barkod}
+                      {k.uts ? <div title={k.uts} style={{ fontSize: 10, color: '#6b7280', maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>UTS: {k.uts}</div> : null}
                     </td>
                     <td style={td}><input type="number" min={1} value={k.adet} disabled={kilitli} style={{ ...kucuk, width: 56 }}
                       onChange={(e) => kalemGuncelle(k.key, { adet: Math.max(1, Number(e.target.value) || 1) })} />
@@ -513,7 +523,8 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
   const [yeniRenk, setYeniRenk] = useState('')
   const [secOlcu, setSecOlcu] = useState<string | null>(null)
   const [yeniOlcu, setYeniOlcu] = useState('')
-  const [barkod, setBarkod] = useState(baslangicBarkod)
+  const [barkod, setBarkod] = useState(() => karekodAyir(baslangicBarkod).barkod)
+  const [uts, setUts] = useState<string | undefined>(() => karekodAyir(baslangicBarkod).uts)
   const [barkodDurum, setBarkodDurum] = useState<{ tip: 'ok' | 'hata' | 'bilgi'; mesaj: string } | null>(null)
   const [adet, setAdet] = useState(1)
   const [fiyat, setFiyat] = useState('')
@@ -643,7 +654,7 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
       urunAdi: `${marka} ${[modelAdi, renk, olcu].filter(Boolean).join(' ')}`.trim(),
       adet: Math.max(1, adet),
       marka, kategori: mevcut?.kategori ?? kategori, sablonAdi: mevcut?.sablonAdi ?? urunAdi,
-      model: modelAdi, renk: renk || undefined, olcu: olcu || undefined, barkod: (mevcut?.barkod ?? b) || undefined,
+      model: modelAdi, renk: renk || undefined, olcu: olcu || undefined, barkod: (mevcut?.barkod ?? b) || undefined, uts,
       fiyat: f > 0 ? f : undefined, maliyet: m > 0 ? m : undefined, tur,
       tip: mevcut ? 'MEVCUT' : secModel ? 'YENI_VARYANT' : 'YENI_MODEL',
       kartDurum: mevcut ? 'KART_VAR' : undefined,
@@ -778,13 +789,14 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
           </div>
           <div style={{ ...etiket, marginTop: 14 }}>5 · Barkod · adet · fiyat (fiyat isteğe bağlı)</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input value={barkod} disabled={Boolean(mevcut?.barkod)} onChange={(e) => { setBarkod(e.target.value); setBarkodDurum(null) }}
+            <input value={barkod} disabled={Boolean(mevcut?.barkod)} onChange={(e) => { const a = karekodAyir(e.target.value); setBarkod(a.barkod); if (a.uts) setUts(a.uts); setBarkodDurum(null) }}
               onBlur={(e) => void barkodKontrol(e.target.value)} placeholder="Barkod (yoksa boş bırakın)" style={{ ...girdi, width: 200, fontFamily: 'monospace' }} />
             {!mevcut?.barkod ? <button type="button" style={btn} onClick={() => void otomatikBarkod()}>Otomatik barkod</button> : null}
             <label style={{ fontSize: 12, color: '#6b7280' }}>Adet <input type="number" min={1} value={adet} onChange={(e) => setAdet(Number(e.target.value) || 1)} style={{ ...girdi, width: 64, padding: '6px 8px' }} /></label>
             <label style={{ fontSize: 12, color: '#6b7280' }}>Satış <input value={fiyat} onChange={(e) => setFiyat(e.target.value)} placeholder="—" style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
             <label style={{ fontSize: 12, color: '#6b7280' }}>Maliyet <input value={maliyet} onChange={(e) => setMaliyet(e.target.value)} placeholder="—" style={{ ...girdi, width: 90, padding: '6px 8px' }} /></label>
           </div>
+          {uts ? <div style={{ fontSize: 12, marginTop: 6, color: '#1d4ed8' }}>UTS karekodu ayrıldı (karta yazılmaz, girişte kullanılır): <span style={{ fontFamily: 'monospace' }}>{uts}</span> <button type="button" style={{ ...btn, padding: '1px 6px', fontSize: 11 }} onClick={() => setUts(undefined)}>✕</button></div> : null}
           {barkodDurum ? <div style={{ fontSize: 12, marginTop: 6, color: barkodDurum.tip === 'hata' ? '#b91c1c' : barkodDurum.tip === 'ok' ? '#166534' : '#6b7280' }}>{barkodDurum.mesaj}</div> : null}
           {!mevcut && !barkod.trim() ? <div style={{ fontSize: 12, color: '#9a3412', marginTop: 4 }}>Barkod yoksa satır "bilgi eksik" kalır; kart, barkod girilince (ya da "Otomatik barkod" ile) açılır.</div> : null}
           {mevcut && ((Number(fiyat) > 0 && Number(fiyat) !== mevcut.fiyat) || (Number(maliyet) > 0 && Number(maliyet) !== mevcut.maliyet)) ? (

@@ -239,6 +239,8 @@ export type FormKalem = {
   renk?: string;
   olcu?: string;
   barkod?: string;
+  /** 10.12.2026 — okutulan UTS karekodu (Ürün Girişi'nde UTS olarak kullanılır; KARTA YAZILMAZ) */
+  uts?: string;
   fiyat?: number;
   maliyet?: number;
   tur?: Tur;
@@ -266,12 +268,16 @@ function kalemTemizle(list: unknown): FormKalem[] {
       model: x?.model ? buyuk(String(x.model)).slice(0, 80) : undefined,
       renk: x?.renk ? buyuk(String(x.renk)).slice(0, 80) : undefined,
       olcu: x?.olcu ? String(x.olcu).trim().slice(0, 40) : undefined,
-      barkod: x?.barkod ? String(x.barkod).trim().slice(0, 40) : undefined,
+      barkod: x?.barkod ? String(x.barkod).trim().slice(0, 60) : undefined,
+      uts: x?.uts ? String(x.uts).trim().slice(0, 120) : undefined,
       fiyat: sayi(x?.fiyat),
       maliyet: sayi(x?.maliyet),
       tur: x?.tur === 'GUNES' ? 'GUNES' : x?.tur === 'OPTIK' ? 'OPTIK' : undefined,
       tip: ['MEVCUT', 'YENI_VARYANT', 'YENI_MODEL'].includes(x?.tip) ? x.tip : undefined,
     };
+    // 10.12.2026 — barkod alanına UTS karekodu okutulduysa: GTIN barkod olur, karekod UTS'ye taşınır
+    const gs1 = k.barkod?.match(/^\(?01\)?(\d{14})\(?21\)?/);
+    if (gs1 && k.barkod!.length > 20) { if (!k.uts) k.uts = k.barkod; k.barkod = gs1[1]; }
     k.nitelik = [k.model, k.renk, k.olcu].filter(Boolean).join(' ');
     if (!k.urunAdi) k.urunAdi = [k.marka, k.nitelik].filter(Boolean).join(' ') || 'Ürün';
     return k;
@@ -293,13 +299,19 @@ async function kartlariAc(lokasyon: string, kalemler: FormKalem[]): Promise<Form
   }
   if (!acilacak.length) return kalemler;
   const { uygulaEnvanterImport } = await import('./envanter-import-uygula.service');
-  const satirlar: ParsedEnvanterRow[] = acilacak.map((k, i) => ({
+  // 10.12.2026 — aynı ürün (şablon/model/renk/ölçü) birden çok satırdaysa tek kart açılır, hepsi ona bağlanır
+  const anahtar = (k: FormKalem) => [k.sablonAdi, k.model, k.renk, k.olcu].map((x) => String(x ?? '').toLocaleUpperCase('tr-TR')).join('|');
+  const tekil = new Map<string, FormKalem>();
+  for (const k of acilacak) if (!tekil.has(anahtar(k))) tekil.set(anahtar(k), k);
+  const temsilciler = [...tekil.values()];
+  const satirlar: ParsedEnvanterRow[] = temsilciler.map((k, i) => ({
     satirNo: i + 1, kategori: k.kategori!, urunAdi: k.sablonAdi!, model: k.model!, renk: k.renk!, olcu: k.olcu!,
     barkod: k.barkod!, utsKodu: '', adet: 1, satisFiyati: k.fiyat ?? 0, maliyetFiyati: k.maliyet ?? 0,
     kdvOrani: k.tur === 'GUNES' ? 20 : 10,
   }));
   const sonuc = await uygulaEnvanterImport({ lokasyonKodu: lokasyon, satirlar, sadeceKart: true, aktarimKimligi: `SIPARIS-FORMU-${Date.now()}` });
-  acilacak.forEach((k, i) => {
+  acilacak.forEach((k) => {
+    const i = temsilciler.indexOf(tekil.get(anahtar(k))!);
     const r = sonuc.satirlar.find((x) => x.satirNo === i + 1);
     if (r?.durum === 'BASARILI' && r.olusturulanVaryantId) {
       k.varyantId = r.olusturulanVaryantId;
