@@ -1,4 +1,5 @@
 import { getCompanyIdFromLokasyon } from '../odoo/odooLocations';
+import { varyantSatisFiyatiYaz } from '../odoo/odoo-varyant-fiyat.util';
 import { execute } from '../odoo/odoo.service';
 import {
   previewEnvanterImport,
@@ -460,7 +461,6 @@ export async function uygulaEnvanterImport(input: {
         // Stok yok: sadece kart. Fiyat/maliyet yalnız girildiyse (>0) yazılır; mevcut fiyat SIFIRLANMAZ.
         try {
           const yaz: Record<string, unknown> = {};
-          if (Number(row.satisFiyati) > 0) yaz.lst_price = Number(row.satisFiyati);
           if (Number(row.maliyetFiyati) > 0) yaz.standard_price = Number(row.maliyetFiyati);
           // Barkod: kartta barkod YOKSA yazılır; mevcut barkod asla değiştirilmez.
           if (row.barkod?.trim() && !/^\(?01\)?\d{14}\(?21\)?/.test(row.barkod.trim())) {
@@ -468,6 +468,8 @@ export async function uygulaEnvanterImport(input: {
             if (!mv?.barcode) yaz.barcode = row.barkod.trim();
           }
           if (Object.keys(yaz).length) await execute('product.product', 'write', [[varyantId], yaz]);
+          // 10.12.2026 — satış fiyatı model bazında (şablondaki diğer modeller etkilenmez)
+          if (Number(row.satisFiyati) > 0) await varyantSatisFiyatiYaz(varyantId, Number(row.satisFiyati));
           sonuclar.push({ satirNo: row.satirNo, durum: 'BASARILI', mesaj: 'Ürün kartı hazır (stok girilmedi)', olusturulanVaryantId: varyantId });
         } catch (e: unknown) {
           sonuclar.push({ satirNo: row.satirNo, durum: 'BASARISIZ', mesaj: e instanceof Error ? e.message : 'Kart güncellenemedi' });

@@ -1,4 +1,5 @@
 import { degerIdleriKatlanmis, sablonIdleriKatlanmis } from './arama-katlama';
+import { sablonModelFiyatliMi } from '../odoo/odoo-varyant-fiyat.util';
 import { prisma } from '../../database/prisma';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import {
@@ -484,6 +485,10 @@ export async function guncelleStokFiyat(opts: {
   const bildirimler: unknown[] = [];
 
   if (opts.satisFiyati != null) {
+    // 10.12.2026 — modellere ayrı fiyat verilmiş üründe şablon fiyatı yazılamaz (bütün modellerin fiyatı kayardı)
+    if ((await sablonModelFiyatliMi([opts.urunId])).has(opts.urunId)) {
+      throw new Error('Bu üründe modellere göre farklı fiyatlar var. Satış fiyatını ürünü açıp ilgili kartın (varyantın) satırından değiştirin.');
+    }
     const eski = Number(tmpl.list_price) || 0;
     const yeni = Number(opts.satisFiyati);
     writeVals.list_price = yeni;
@@ -554,6 +559,21 @@ export async function topluFiyatGuncelle(opts: TopluFiyatOpts) {
         }
 
         if (opts.hedef === 'satis' || opts.hedef === 'her_ikisi') {
+          // 10.12.2026 — modellere ayrı fiyat verilmiş üründe: yüzde → taban ve model farkları birlikte ölçeklenir;
+          // sabit → hepsine aynı tutar eklenir (taban); "yeni fiyat" → reddedilir (bütün modeller tek fiyata düşerdi).
+          const modelFiyatli = (await sablonModelFiyatliMi([tmpl.id])).has(tmpl.id);
+          if (modelFiyatli && opts.tip === 'yeni') {
+            throw new Error('Modellere göre farklı fiyatlı üründe tek "yeni fiyat" verilemez; yüzde/sabit artış kullanın ya da kart bazında değiştirin.');
+          }
+          if (modelFiyatli && opts.tip === 'yuzde') {
+            const carpan = 1 + opts.deger / 100;
+            const ptavlar = (await execute('product.template.attribute.value', 'search_read',
+              [[['product_tmpl_id', '=', tmpl.id], ['price_extra', '!=', 0]]],
+              { fields: ['id', 'price_extra'], context: { active_test: false } })) as Array<{ id: number; price_extra: number }>;
+            for (const p of ptavlar) {
+              await execute('product.template.attribute.value', 'write', [[p.id], { price_extra: Math.round(p.price_extra * carpan * 100) / 100 }]);
+            }
+          }
           const yeni = hesapla(satis);
           writeVals.list_price = yeni;
           await olusturFiyatBildirimleri({

@@ -2131,7 +2131,7 @@ function fiyatlariOtomatikTamamla(prev: LotSatiri[]): {
   lotlar: LotSatiri[]
   grupSayisi: number
   satirSayisi: number
-  odooGuncellemeler: Array<{ productTmplId: number; listPrice: number }>
+  odooGuncellemeler: Array<{ productTmplId: number; listPrice: number; productId?: number | null }>
 } {
   const gruplar = new Map<string, LotSatiri[]>()
   for (const l of prev) {
@@ -2145,8 +2145,8 @@ function fiyatlariOtomatikTamamla(prev: LotSatiri[]): {
   let grupSayisi = 0
   let satirSayisi = 0
   const updates = new Map<string, string>()
-  const odooGuncellemeler: Array<{ productTmplId: number; listPrice: number }> = []
-  const odooSeen = new Set<number>()
+  const odooGuncellemeler: Array<{ productTmplId: number; listPrice: number; productId?: number | null }> = []
+  const odooSeen = new Set<string>()
 
   for (const grup of gruplar.values()) {
     const kaynak = grup.find((l) => lotFiyatGirilmis(l) && l.satisFiyati.trim() !== '')
@@ -2159,10 +2159,12 @@ function fiyatlariOtomatikTamamla(prev: LotSatiri[]): {
     satirSayisi += fiyatsiz.length
     for (const l of fiyatsiz) updates.set(l.id, kaynak.satisFiyati)
 
-    if (kaynak.bizimUrunOdooId && !odooSeen.has(kaynak.bizimUrunOdooId)) {
-      odooSeen.add(kaynak.bizimUrunOdooId)
+    const odooAnahtar = `${kaynak.bizimUrunOdooId ?? ''}|${kaynak.bizimUrunProductId ?? ''}`
+    if (kaynak.bizimUrunOdooId && !odooSeen.has(odooAnahtar)) {
+      odooSeen.add(odooAnahtar)
       odooGuncellemeler.push({
         productTmplId: kaynak.bizimUrunOdooId,
+        productId: kaynak.bizimUrunProductId ?? null,
         listPrice: Number(kaynak.satisFiyati),
       })
     }
@@ -2608,7 +2610,7 @@ function UrunGirisTab() {
 
   // Adım 3
   const [lotlar, setLotlar] = useState<LotSatiri[]>([])
-  const odooSatisFiyatiSyncRef = useRef<Map<number, number>>(new Map())
+  const odooSatisFiyatiSyncRef = useRef<Map<string, number>>(new Map())
   const [fiyatMesaj, setFiyatMesaj] = useState<{ tip: 'ok' | 'warn'; text: string } | null>(null)
   const [utsBelgeNo, setUtsBelgeNo] = useState('')
   const [utsBridgeBildirimId, setUtsBridgeBildirimId] = useState<string | null>(null)
@@ -4090,29 +4092,31 @@ function UrunGirisTab() {
     } catch { } finally { setDovizYukleniyor(false) }
   }
 
-  async function odooListPriceGuncelle(productTmplId: number, listPrice: number) {
+  // 10.12.2026 — fiyat KART (varyant) bazında yazılır: backend model fiyatını ayarlar, şablondaki diğer modeller etkilenmez
+  async function odooListPriceGuncelle(productTmplId: number, listPrice: number, productId?: number | null) {
     if (!productTmplId || !Number.isFinite(listPrice) || listPrice <= 0) return
-    const onceki = odooSatisFiyatiSyncRef.current.get(productTmplId)
+    const anahtar = `${productTmplId}|${productId ?? ''}`
+    const onceki = odooSatisFiyatiSyncRef.current.get(anahtar)
     if (onceki === listPrice) return
     try {
-      await adminApi.post('/admin/satis-fiyati-guncelle', { productTmplId, listPrice })
-      odooSatisFiyatiSyncRef.current.set(productTmplId, listPrice)
+      await adminApi.post('/admin/satis-fiyati-guncelle', { productTmplId, listPrice, productId: productId ?? undefined })
+      odooSatisFiyatiSyncRef.current.set(anahtar, listPrice)
     } catch (e) {
       console.warn('[satis fiyati guncelle hata]', e)
     }
   }
 
   async function odooListPriceTopluGuncelle(
-    guncellemeler: Array<{ productTmplId: number; listPrice: number }>,
+    guncellemeler: Array<{ productTmplId: number; listPrice: number; productId?: number | null }>,
   ) {
-    const uniq = new Map<number, number>()
+    const uniq = new Map<string, { productTmplId: number; listPrice: number; productId?: number | null }>()
     for (const g of guncellemeler) {
       if (g.productTmplId && Number.isFinite(g.listPrice) && g.listPrice > 0) {
-        uniq.set(g.productTmplId, g.listPrice)
+        uniq.set(`${g.productTmplId}|${g.productId ?? ''}`, g)
       }
     }
-    for (const [productTmplId, listPrice] of uniq) {
-      await odooListPriceGuncelle(productTmplId, listPrice)
+    for (const g of uniq.values()) {
+      await odooListPriceGuncelle(g.productTmplId, g.listPrice, g.productId)
     }
   }
 
@@ -4125,7 +4129,7 @@ function UrunGirisTab() {
       satisFiyatiDegisti: 'true',
     } : l))
     if (lot.bizimUrunOdooId && yeniFiyat.trim() !== '') {
-      await odooListPriceGuncelle(lot.bizimUrunOdooId, Number(yeniFiyat))
+      await odooListPriceGuncelle(lot.bizimUrunOdooId, Number(yeniFiyat), lot.bizimUrunProductId)
     }
   }
 
@@ -4147,7 +4151,7 @@ function UrunGirisTab() {
 
     if (uygulanan > 0) {
       if (kaynak.bizimUrunOdooId) {
-        await odooListPriceGuncelle(kaynak.bizimUrunOdooId, Number(kaynak.satisFiyati))
+        await odooListPriceGuncelle(kaynak.bizimUrunOdooId, Number(kaynak.satisFiyati), kaynak.bizimUrunProductId)
       }
       const fiyatStr = Number(kaynak.satisFiyati).toLocaleString('tr-TR')
       setFiyatMesaj({

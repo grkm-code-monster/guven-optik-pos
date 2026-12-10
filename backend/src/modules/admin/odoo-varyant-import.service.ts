@@ -1,4 +1,5 @@
 import { execute } from '../odoo/odoo.service';
+import { varyantSatisFiyatiYaz } from '../odoo/odoo-varyant-fiyat.util';
 import { resolveOrCreateCategoryId } from '../odoo/odoo-category.util';
 import { ptavKey } from './varyant-import-temizlik.service';
 import { stokluArsivKorumasiIle } from './stoklu-arsiv-koruma.service';
@@ -380,9 +381,9 @@ async function importVaryantlarSplitByModel(
             product_tmpl_id: splitTmplId,
             product_template_attribute_value_ids: [[6, 0, ptavIds]],
             barcode: row.barkod || false,
-            lst_price: row.fiyat || 0,
           }],
         ));
+        if (Number(row.fiyat) > 0) await varyantSatisFiyatiYaz(varyantId, Number(row.fiyat));
         varyantIdByKey.set(vKey, varyantId);
         varyantByPtavKey.set(key, varyantId);
         olusturulan++;
@@ -552,8 +553,9 @@ export async function importTekVaryantlarForTemplate(
       if (bosVaryant) {
         await execute(
           'product.product', 'write',
-          [[bosVaryant.id], { barcode: barkod || false, lst_price: satir.fiyat || 0 }],
+          [[bosVaryant.id], { barcode: barkod || false }],
         );
+        if (Number(satir.fiyat) > 0) await varyantSatisFiyatiYaz(bosVaryant.id, Number(satir.fiyat));
         varyantIdByKey.set(barkod, bosVaryant.id);
         mevcutVaryantlar.push({ id: bosVaryant.id, barcode: barkod });
         bosVaryant = null;
@@ -606,10 +608,11 @@ export async function guncelleVaryantFiyatlari(
     [varyantId],
     {
       barcode: barkod?.trim() || false,
-      lst_price: Number(satisFiyati) || 0,
       standard_price: Number(maliyetFiyati) || 0,
     },
   ]);
+  // 10.12.2026 — Satış fiyatı model bazında yazılır (şablondaki diğer modeller etkilenmez); 0 gelirse mevcut fiyat korunur.
+  if (Number(satisFiyati) > 0) await varyantSatisFiyatiYaz(varyantId, Number(satisFiyati));
 }
 
 export async function createEnvanterSablon(input: {

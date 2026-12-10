@@ -426,7 +426,7 @@ export default function StokYonetimiPage() {
     const maliyet = duzenlenenVaryant.alan === 'maliyet' ? val : v.standard_price
     setVaryantKaydediliyor(key)
     try {
-      await guncelleOdooVaryant({
+      const sonuc = await guncelleOdooVaryant({
         odooId: v.id,
         icReferans: v.default_code,
         barkod: v.barcode,
@@ -438,7 +438,14 @@ export default function StokYonetimiPage() {
         standard_price: maliyet,
       })
       setDuzenlenenVaryant(null)
-      setMesaj({ tip: 'ok', text: 'Varyant fiyatı güncellendi.' })
+      // 10.12.2026 — satış fiyatı model bazında yazılır: aynı modelin diğer renk/ölçüleri de değişir → listeyi tazele
+      if (duzenlenenVaryant.alan === 'satis') void yukleVaryantlar(tmplId)
+      const uyari = (sonuc?.uyarilar as string[] | undefined)?.[0]
+      setMesaj(uyari
+        ? { tip: 'err', text: `Varyant fiyatı güncellendi. ${uyari}` }
+        : { tip: 'ok', text: duzenlenenVaryant.alan === 'satis'
+          ? 'Satış fiyatı güncellendi (aynı modelin bütün renk/ölçüleri bu fiyatı aldı).'
+          : 'Varyant fiyatı güncellendi.' })
     } catch (e: any) {
       setMesaj({ tip: 'err', text: e?.response?.data?.error ?? 'Varyant fiyatı güncellenemedi' })
     } finally {

@@ -8,6 +8,7 @@ import { authenticate } from '../../middleware/authenticate';
 import { authorize, authorizeOrYetki } from '../../middleware/authorize';
 import { resolveAdminRouteAccess } from './ek-yetki';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
+import { varyantSatisFiyatiYaz } from '../odoo/odoo-varyant-fiyat.util';
 import { degerIdleriKatlanmis, sablonIdleriKatlanmis } from './arama-katlama';
 import {
   findExistingCategoryMatch,
@@ -2502,12 +2503,21 @@ router.get('/doviz-kuru', async (_req: Request, res: Response) => {
 // ── SATIŞ FİYATI GÜNCELLE (Odoo product.template) ─────────────────
 router.post('/satis-fiyati-guncelle', async (req: Request, res: Response) => {
   try {
-    const { productTmplId, listPrice } = req.body ?? {};
+    const { productTmplId, listPrice, productId } = req.body ?? {};
     if (!productTmplId || listPrice == null) {
       return res.status(400).json({ error: 'productTmplId ve listPrice zorunlu' });
     }
-    await execute('product.template', 'write', [[productTmplId], { list_price: Number(listPrice) }]);
-    return res.json({ success: true, productTmplId, listPrice: Number(listPrice) });
+    // 10.12.2026 — Fiyat kart (varyant) bazında yazılır; şablona yazmak bütün modellerin fiyatını eziyordu.
+    let varyantId = Number(productId) || 0;
+    if (!varyantId) {
+      const ids = (await execute('product.product', 'search', [[['product_tmpl_id', '=', Number(productTmplId)]]], { context: { active_test: false } })) as number[];
+      if (ids.length !== 1) {
+        return res.status(400).json({ error: 'Bu üründe birden çok kart var; fiyat hangi karta yazılacağı bilinmeden değiştirilemez.' });
+      }
+      varyantId = ids[0];
+    }
+    const sonuc = await varyantSatisFiyatiYaz(varyantId, Number(listPrice));
+    return res.json({ success: true, productTmplId, listPrice: Number(listPrice), uyari: sonuc.uyari });
   } catch (err: any) {
     const msg = err?.faultString ?? err?.message ?? String(err);
     console.error('[satis-fiyati-guncelle hata]', msg);
@@ -3928,19 +3938,23 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
     // ── 5) SATIŞ FİYATI GÜNCELLE (stok girişi tamamlandıysa) ───────
     if (stokGirisiBasarili) {
       try {
+        // 10.12.2026 — fiyat KART (varyant) bazında: model fiyatı ayarlanır, şablondaki diğer modeller etkilenmez
         const fiyatGuncellenenler = new Set<number>();
         for (const lot of lotList) {
           if (!lot.satisFiyati) continue;
-          const templateId = await resolveProductTemplateId(
-            lot.bizimUrunOdooId,
-            lot.bizimUrunProductId,
-            cid,
-          );
-          if (!templateId || fiyatGuncellenenler.has(templateId)) continue;
+          let varyantId: number | null = null;
+          if (lot.bizimUrunProductId) {
+            varyantId = await resolveProductVariantId(lot.bizimUrunOdooId, lot.bizimUrunProductId, cid).catch(() => null);
+          } else if (lot.bizimUrunOdooId) {
+            // kart belli değilse yalnız tek kartlı üründe yazılır (çok kartlıda yanlış modele yazmamak için)
+            const ids = (await execute('product.product', 'search', [[['product_tmpl_id', '=', Number(lot.bizimUrunOdooId)]]], {}, cid).catch(() => [])) as number[];
+            if (ids.length === 1) varyantId = ids[0];
+          }
+          if (!varyantId || fiyatGuncellenenler.has(varyantId)) continue;
           const fiyat = Number(lot.satisFiyati);
           if (fiyat <= 0) continue;
-          await execute('product.template', 'write', [[templateId], { list_price: fiyat }], {}, cid);
-          fiyatGuncellenenler.add(templateId);
+          await varyantSatisFiyatiYaz(varyantId, fiyat);
+          fiyatGuncellenenler.add(varyantId);
         }
         sonuclar.fiyatGuncellenen = fiyatGuncellenenler.size;
       } catch (fyErr: any) {
@@ -7327,6 +7341,7 @@ router.post('/odoo-varyant-onizle', async (req, res, next) => {
 router.patch('/odoo-varyant-guncelle', async (req, res, next) => {
   try {
     const { varyantlar } = req.body;
+    const uyarilar: string[] = [];
     for (const v of (varyantlar || [])) {
       if (!v.odooId) continue;
       await execute('product.product', 'write', [
@@ -7334,12 +7349,14 @@ router.patch('/odoo-varyant-guncelle', async (req, res, next) => {
         {
           default_code: v.icReferans || false,
           barcode: v.barkod || false,
-          lst_price: Number(v.satisFiyati) || 0,
           standard_price: Number(v.maliyet) || 0,
         },
       ]);
+      // 10.12.2026 — satış fiyatı model bazında (şablondaki diğer modeller etkilenmez)
+      const sonuc = await varyantSatisFiyatiYaz(Number(v.odooId), Number(v.satisFiyati) || 0);
+      if (sonuc.uyari && !uyarilar.includes(sonuc.uyari)) uyarilar.push(sonuc.uyari);
     }
-    return res.json({ success: true });
+    return res.json({ success: true, uyarilar });
   } catch (err) {
     next(err);
   }

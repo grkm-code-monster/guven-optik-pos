@@ -1,4 +1,5 @@
 import { execute } from '../odoo/odoo.service';
+import { varyantSatisFiyatiYaz } from '../odoo/odoo-varyant-fiyat.util';
 import { ptavKey } from './varyant-import-temizlik.service';
 import type { VaryantImportSatir, VaryantImportSonuc } from './odoo-varyant-import.service';
 import { varyantKey } from './odoo-varyant-import.service';
@@ -287,9 +288,9 @@ export async function importVaryantlarDinamikTekSablon(
           product_tmpl_id: tmplId,
           product_template_attribute_value_ids: [[6, 0, ptavIds]],
           barcode: row.barkod || false,
-          lst_price: row.fiyat || 0,
         }],
       ));
+      if (Number(row.fiyat) > 0) await varyantSatisFiyatiYaz(varyantId, Number(row.fiyat));
       varyantIdByKey.set(vKey, varyantId);
       varyantByPtavKey.set(key, varyantId);
       olusturulan++;
@@ -457,12 +458,10 @@ async function izoleSablonaDusFallback(
           hatalar.push({ index: r.index, sebep: 'İzole şablon: beklenen kombinasyon oluşmadı' });
           continue;
         }
-        if (r.barkod || r.fiyat) {
-          const patch: Record<string, unknown> = {};
-          if (r.barkod) patch.barcode = r.barkod;
-          if (r.fiyat) patch.lst_price = r.fiyat;
-          await execute('product.product', 'write', [[varyantId], patch]).catch(() => undefined);
+        if (r.barkod) {
+          await execute('product.product', 'write', [[varyantId], { barcode: r.barkod }]).catch(() => undefined);
         }
+        if (r.fiyat) await varyantSatisFiyatiYaz(varyantId, Number(r.fiyat)).catch(() => undefined);
         const vKey = varyantKey(r.model, r.renk, r.olcu);
         varyantIdByKey.set(vKey, varyantId);
         olusturulan++;

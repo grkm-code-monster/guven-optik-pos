@@ -1,5 +1,6 @@
 import { getCompanyIdFromLokasyon } from '../odoo/odooLocations';
 import { execute } from '../odoo/odoo.service';
+import { varyantSatisFiyatiYaz } from '../odoo/odoo-varyant-fiyat.util';
 import {
   previewCamEnvanterImport,
   type ParsedCamEnvanterRow,
@@ -156,10 +157,11 @@ async function guncelleCamFiyatlari(
   await execute('product.product', 'write', [
     [varyantId],
     {
-      lst_price: Number(satisFiyati) || 0,
       standard_price: Number(maliyetFiyati) || 0,
     },
   ]);
+  // 10.12.2026 — satış fiyatı varyant/model bazında (tek kartlı cam şablonunda şablon fiyatı)
+  await varyantSatisFiyatiYaz(varyantId, Number(satisFiyati) || 0);
 }
 
 /**

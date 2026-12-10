@@ -275,7 +275,9 @@ Yeni garanti/iade kaydı:
     icerik: `
 - Yönetim Paneli → Depo Yönetimi → Sayım: şube seçilir, ürünler lot lot listelenir. Arama ve "Sadece farklılar" filtresi vardır.
 - "Sayılan" sütununa sayılan adet yazılır; boş bırakılan satır stoğu sıfırlamaz. Kaydetmeden önce onay sorulur.
-- Excel ile sayım ve envanter yükleme işleri Stok Yönetimi'ndeki "Excel envanter yükleme" ile yapılır (yönetici).`,
+- Excel ile sayım ve envanter yükleme işleri Stok Yönetimi'ndeki "Excel envanter yükleme" ile yapılır (yönetici).
+- Satış fiyatı MODEL bazındadır: bir kartın (varyantın) fiyatı değiştirilince aynı modelin bütün renk/ölçüleri bu fiyatı alır; aynı üründeki başka modeller etkilenmez. Fiyatlar KDV dahildir.
+- Modellere farklı fiyat verilmiş üründe ana satırdan (şablondan) tek fiyat yazılamaz; fiyat ürünü açıp kart satırından değiştirilir. Toplu fiyatta yüzde/sabit artış kullanılabilir.`,
   },
   {
     id: 'siparis-yonetimi',
