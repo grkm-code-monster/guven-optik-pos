@@ -84,6 +84,9 @@ export default function EtiketBasModal({ acik, urunler, source = 'admin', onKapa
   // 13.11.2026 — Üretilen bu baskı geçmişe yazıldı mı (aynı baskı için tekrar yazmamak için)
   const [kaydedilenler, setKaydedilenler] = useState<EtiketModalUrun[] | null>(null)
   const [basimYazildi, setBasimYazildi] = useState(false)
+  // 10.12.2026 — liste sıralama: Excel'deki gibi ada göre (şablon → model → renk → ölçü)
+  const [siralama, setSiralama] = useState<'gelis' | 'ad'>('gelis')
+  const [ilkSira, setIlkSira] = useState<string[]>([])
 
   const ilkSecili = useMemo(
     () => secimler.find((u) => u.secili) ?? secimler[0],
@@ -93,6 +96,8 @@ export default function EtiketBasModal({ acik, urunler, source = 'admin', onKapa
   useEffect(() => {
     if (acik) {
       const list = urunler.map((u) => ({ ...u, adet: u.adet && u.adet > 0 ? Math.round(u.adet) : 1 }))
+      setIlkSira(list.map((u) => u.key))
+      setSiralama('gelis')
       setSecimler(list)
       setSablonId(varsayilanSablon(list))
       setZpl('')
@@ -111,6 +116,25 @@ export default function EtiketBasModal({ acik, urunler, source = 'admin', onKapa
   const toplamEtiketAdedi = secimler
     .filter((s) => s.secili)
     .reduce((sum, s) => sum + Math.max(1, Math.round(s.adet ?? 1)), 0)
+
+  function sirala(tur: 'gelis' | 'ad') {
+    setSiralama(tur)
+    setSecimler((prev) => {
+      const l = [...prev]
+      if (tur === 'ad') {
+        l.sort((a, b) => a.urunAdi.localeCompare(b.urunAdi, 'tr', { numeric: true, sensitivity: 'base' })
+          || String(a.seriNo ?? '').localeCompare(String(b.seriNo ?? ''), 'tr', { numeric: true }))
+      } else {
+        const sira = new Map(ilkSira.map((k, i) => [k, i]))
+        l.sort((a, b) => (sira.get(a.key) ?? 0) - (sira.get(b.key) ?? 0))
+      }
+      return l
+    })
+    // Sıra değişince üretilmiş etiket eski sırada kalmasın: yeniden üretilsin
+    setZpl('')
+    setSablonRender(null)
+    setUretilenItems([])
+  }
 
   async function etiketBas() {
     setLoading(true)
@@ -234,6 +258,18 @@ export default function EtiketBasModal({ acik, urunler, source = 'admin', onKapa
         </div>
 
         {!zpl ? <YaziciDiliSecici dil={dil} onDegis={setDil} /> : null}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, fontSize: 12 }}>
+          <span style={{ color: '#6b7280', fontWeight: 700 }}>Sırala:</span>
+          {([['ad', 'Ada göre (A→Z)'], ['gelis', 'Geliş sırası']] as const).map(([k, ad]) => (
+            <button key={k} type="button" onClick={() => sirala(k)}
+              style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid #e5e7eb', fontWeight: 700, cursor: 'pointer', fontSize: 12,
+                background: siralama === k ? '#111827' : 'white', color: siralama === k ? 'white' : '#111827' }}>
+              {ad}
+            </button>
+          ))}
+          {zpl ? null : <span style={{ color: '#9ca3af' }}>Etiketler bu sırayla basılır.</span>}
+        </div>
 
         <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, overflow: 'hidden', marginBottom: 16 }}>
           {secimler.map((u) => (
