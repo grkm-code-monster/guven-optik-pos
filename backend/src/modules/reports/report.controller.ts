@@ -1,6 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { Role } from '@prisma/client';
+import { prisma } from '../../database/prisma';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, authorizeOrYetki } from '../../middleware/authorize';
 import { EK_YETKI } from '../admin/ek-yetki';
@@ -10,6 +11,7 @@ import * as reportExport from './report-export.service';
 import * as reportTemplate from './report-template.service';
 import * as gunlukNot from './gunluk-not.service';
 import * as kasaDuzeltmeService from './kasa-duzeltme.service';
+import { getPersonelNetCiro, personelNetCiroExcel } from './personel-net-ciro.service';
 import { CreateKasaDuzeltmeInput } from './kasa-duzeltme.service';
 import { ReportExportInput, ReportQueryInput } from './report-engine.types';
 import {
@@ -422,6 +424,47 @@ router.post(
     }
   },
 );
+
+// 11.12.2026 — Müdür raporu: Personel Net Ciro (KDV + kart komisyonu + SGK/Vakıf hariç), personel → ana grup → alt grup.
+// Mağaza müdürü SADECE kendi şubesini görür (branchId parametresi yok sayılır). Bölge müdürü / admin branchId ile şube seçer.
+async function personelNetCiroOku(req: Request) {
+  const bas = parseDateParam(req.query.start);
+  const bit = parseDateParam(req.query.end);
+  if (!bas || !bit) return { hata: 'Geçersiz start/end parametresi.' } as const;
+  if (bas.d.getTime() > bit.d.getTime()) return { hata: 'Başlangıç tarihi bitişten sonra olamaz.' } as const;
+  const secebilir = req.user!.role === Role.REGIONAL_MANAGER || req.user!.role === Role.ADMIN;
+  const istenen = typeof req.query.branchId === 'string' && req.query.branchId ? req.query.branchId : '';
+  const branchId = secebilir && istenen ? istenen : req.user!.branchId;
+  if (!branchId) return { hata: 'Şube belirlenemedi.' } as const;
+  const rapor = await getPersonelNetCiro(branchId, bas.d, bit.d, bas.s, bit.s);
+  const subeler = secebilir
+    ? (await prisma.branch.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } })).map((b) => ({ id: b.id, kod: b.code, ad: b.name }))
+    : undefined;
+  return { rapor, subeler } as const;
+}
+
+router.get('/personel-net-ciro', authorize(Role.STORE_MANAGER, Role.REGIONAL_MANAGER, Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const r = await personelNetCiroOku(req);
+    if ('hata' in r) return res.status(400).json({ error: 'VALIDATION_ERROR', message: r.hata });
+    return res.status(200).json({ ...r.rapor, subeler: r.subeler });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/personel-net-ciro/excel', authorize(Role.STORE_MANAGER, Role.REGIONAL_MANAGER, Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const r = await personelNetCiroOku(req);
+    if ('hata' in r) return res.status(400).json({ error: 'VALIDATION_ERROR', message: r.hata });
+    const buffer = await personelNetCiroExcel(r.rapor);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="personel-net-ciro-${r.rapor.sube.kod}-${r.rapor.baslangic}_${r.rapor.bitis}.xlsx"`);
+    return res.status(200).send(buffer);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get('/range', authorize(Role.STORE_MANAGER, Role.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
   try {

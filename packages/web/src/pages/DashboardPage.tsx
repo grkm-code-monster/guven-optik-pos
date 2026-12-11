@@ -29,6 +29,7 @@ ChartJS.register(
   Legend,
 )
 import { getDailyReport, getPersonalDailyReport, getRangeReport, getMonthlyPersonelBreakdown, downloadExcel, getGunlukDurumNotu, saveGunlukDurumNotu, sendGunlukDurumNotuEmail, type PersonelAylikRow } from '../api/reports.api'
+import PersonelNetCiroPanel from '../components/PersonelNetCiroPanel'
 import { getCurrentShift } from '../api/shifts.api'
 import type { DailyReport, User } from '../api/types'
 import { downloadGunlukKasaPdf, generateGunlukKasaPdfBlob, formatKasaFormuBaslik, type GunlukKasaPdfGarantiRow, type GunlukKasaPdfAcikHesapRow, type GunlukKasaPdfMagazaOzeti } from '../utils/gunlukKasaPdf'
@@ -498,6 +499,39 @@ function TabBar({ tabs, active, onChange }: { tabs: string[]; active: number; on
           }}
         >
           {t}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// 11.12.2026: Raporlar sekmesinin alt sekmeleri
+type RaporAlt = 'genel' | 'personelNet'
+function RaporAltSekmeler({ aktif, onChange }: { aktif: RaporAlt; onChange: (k: RaporAlt) => void }) {
+  const secenek: { key: RaporAlt; label: string }[] = [
+    { key: 'genel', label: 'Genel' },
+    { key: 'personelNet', label: 'Personel Net Ciro (KDV + Komisyon Hariç)' },
+  ]
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 0, marginBottom: 14, borderBottom: '2px solid #e5e7eb' }}>
+      {secenek.map((o) => (
+        <button
+          key={o.key}
+          type="button"
+          onClick={() => onChange(o.key)}
+          style={{
+            padding: '8px 16px',
+            border: 'none',
+            background: 'transparent',
+            cursor: 'pointer',
+            fontWeight: 700,
+            fontSize: 14,
+            color: aktif === o.key ? RED : '#6b7280',
+            borderBottom: aktif === o.key ? `3px solid ${RED}` : '3px solid transparent',
+            marginBottom: -2,
+          }}
+        >
+          {o.label}
         </button>
       ))}
     </div>
@@ -1959,6 +1993,7 @@ function MudurDashboard({ user }: { user: User }) {
   const [branchPersoneller, setBranchPersoneller] = useState<Array<{ id: string; name: string; role: string }>>([])
   const [gorevliKaydediliyor, setGorevliKaydediliyor] = useState(false)
   const [rangeReport, setRangeReport] = useState<DailyReport | null>(null)
+  const [raporAlt, setRaporAlt] = useState<RaporAlt>('genel')
   const [rangeLoading, setRangeLoading] = useState(false)
   const [monthlyPersonel, setMonthlyPersonel] = useState<PersonelAylikRow[]>([])
   const [monthlyPersonelLoading, setMonthlyPersonelLoading] = useState(false)
@@ -2462,7 +2497,12 @@ function MudurDashboard({ user }: { user: User }) {
       {tab === 5 ? (
         <div>
           <SectionHeader title="Raporlar" showPdf />
+          <RaporAltSekmeler aktif={raporAlt} onChange={setRaporAlt} />
           <PeriodFilter period={period} onPeriod={setPeriod} customFrom={customFrom} customTo={customTo} onCustomFrom={setCustomFrom} onCustomTo={setCustomTo} />
+          {raporAlt === 'personelNet' ? (
+            <PersonelNetCiroPanel {...periodRangeDates(period, customFrom, customTo)} />
+          ) : (
+          <>
           {rangeLoading ? <div style={{ fontSize: 13, color: '#6b7280', marginBottom: 12 }}>Yükleniyor…</div> : null}
           <MetricCards
             items={[
@@ -2484,6 +2524,8 @@ function MudurDashboard({ user }: { user: User }) {
               PDF al
             </button>
           </div>
+          </>
+          )}
         </div>
       ) : null}
       {tab === 6 ? <ProfilimTab user={user} /> : null}
@@ -2629,6 +2671,7 @@ function BolgeMudurDashboard({ user }: { user: User }) {
   const [gunluk, setGunluk] = useState<{ tarih: string; ciro: number }[]>([])
   const [loading, setLoading] = useState(true)
   const [aktifSekme, setAktifSekme] = useState<BolgeSekme>('bolge')
+  const [raporAlt, setRaporAlt] = useState<RaporAlt>('genel')
   const [period, setPeriod] = useState<PeriodKey>('month')
   const [customFrom, setCustomFrom] = useState(ayBaslangic())
   const [customTo, setCustomTo] = useState(bugun())
@@ -2895,6 +2938,7 @@ function BolgeMudurDashboard({ user }: { user: User }) {
       {aktifSekme === 'raporlar' && ozet ? (
         <div>
           <BolgeSectionHeader title="Raporlar" showPdf />
+          <RaporAltSekmeler aktif={raporAlt} onChange={setRaporAlt} />
           <PeriodFilter
             period={period}
             onPeriod={setPeriod}
@@ -2903,6 +2947,10 @@ function BolgeMudurDashboard({ user }: { user: User }) {
             onCustomFrom={setCustomFrom}
             onCustomTo={setCustomTo}
           />
+          {raporAlt === 'personelNet' ? (
+            <PersonelNetCiroPanel start={filtre.baslangic} end={filtre.bitis} subeSecilebilir />
+          ) : (
+          <>
           <BolgeMetricCards
             items={[
               { label: 'Bölge Ciro', value: formatMoney(ozet.netTotal) },
@@ -2927,6 +2975,8 @@ function BolgeMudurDashboard({ user }: { user: User }) {
               PDF al
             </button>
           </div>
+          </>
+          )}
         </div>
       ) : null}
 

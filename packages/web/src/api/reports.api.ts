@@ -116,3 +116,31 @@ export async function sendGunlukDurumNotuEmail(
   return res.data
 }
 
+
+// 11.12.2026 — Müdür raporu: Personel Net Ciro (KDV + kart komisyonu + SGK/Vakıf hariç)
+export type NetCiroTutarlar = { adet: number; ciro: number; kdv: number; komisyon: number; sgk: number; net: number }
+export type NetCiroAlt = NetCiroTutarlar & { ad: string }
+export type NetCiroGrup = NetCiroTutarlar & { kategori: string; ad: string; altlar: NetCiroAlt[] }
+export type NetCiroPersonel = NetCiroTutarlar & { userId: string; ad: string; satisAdedi: number; gruplar: NetCiroGrup[] }
+export type PersonelNetCiroRapor = {
+  sube: { id: string; kod: string; ad: string }
+  baslangic: string
+  bitis: string
+  satisAdedi: number
+  toplam: NetCiroTutarlar
+  personeller: NetCiroPersonel[]
+  subeler?: { id: string; kod: string; ad: string }[]
+}
+
+export async function getPersonelNetCiro(start: string, end: string, branchId?: string | null): Promise<PersonelNetCiroRapor> {
+  const res = await apiClient.get('/reports/personel-net-ciro', { params: { start, end, ...(branchId ? { branchId } : {}) } })
+  return res.data
+}
+
+export async function downloadPersonelNetCiroExcel(start: string, end: string, branchId?: string | null): Promise<Blob> {
+  const res = await apiClient.get('/reports/personel-net-ciro/excel', {
+    params: { start, end, ...(branchId ? { branchId } : {}) },
+    responseType: 'blob',
+  })
+  return res.data
+}
