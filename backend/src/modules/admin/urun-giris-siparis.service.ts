@@ -14,6 +14,7 @@ import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import { LOKASYON_ID_MAP, getAnaDepoLocationId } from '../odoo/odooLocations';
 import { olusturTransfer } from './transfer-olustur.service';
 import { createOzelSiparis, updateOzelSiparisDurum } from '../ozel-siparis/ozel-siparis.service';
+import { loadOdooCategoryPaths } from '../reports/report.service';
 
 const CTX = { context: { active_test: false, allowed_company_ids: ODOO_ALL_COMPANY_IDS } };
 /**
@@ -68,8 +69,40 @@ const SIPARISSIZ_GUN = 180;
 const HIZMET_KATEGORILERI = [63, 82];
 const GELMIS_GUN = 30;
 
+const KALEM_SELECT = {
+      id: true,
+      qty: true,
+      odooProductId: true,
+      odooProductName: true,
+      odooCategoryId: true,
+      linkedItemId: true,
+      linkType: true,
+      product: { select: { category: true, name: true } },
+      prescription: { select: { r_sph: true, r_cyl: true, r_aks: true, r_add: true, l_sph: true, l_cyl: true, l_aks: true, l_add: true } },
+      sale: { select: { id: true, createdAt: true, branchId: true, customer: { select: { id: true, name: true, phone: true } }, user: { select: { name: true } } } },
+} as const;
+
+/** 14.12.2026 — Lens/solüsyon mağazada "Cam Bekleniyor" yapılmadan satılıp (kalem PENDING, stoktan verilmemiş = lot yok)
+ *  firmadan bekleniyordu → ürün girişindeki "Kime?" listesinde hiç çıkmıyordu. Bunları da al (Odoo kategori yolu
+ *  "All / LENS …" ya da "All / SOLÜSYON …"). */
+async function bekleyenLensKalemleri() {
+  const adaylar = await prisma.saleItem.findMany({
+    where: {
+      status: 'PENDING',
+      lotNo: null,
+      odooCategoryId: { not: null },
+      sale: { status: { notIn: ['DRAFT', 'VOID'] }, createdAt: { gte: new Date(Date.now() - SIPARISSIZ_GUN * 86400000) } },
+    },
+    select: KALEM_SELECT,
+    orderBy: { sale: { createdAt: 'desc' } },
+    take: 3000,
+  });
+  const yollar = await loadOdooCategoryPaths(adaylar.map((k) => k.odooCategoryId));
+  return adaylar.filter((k) => /^ALL \/ (LENS|SOLÜSYON)\b/.test((yollar.get(k.odooCategoryId!) ?? '').toLocaleUpperCase('tr-TR')));
+}
+
 async function siparissizBekleyenKalemler() {
-  const kalemler = await prisma.saleItem.findMany({
+  const siparisli = await prisma.saleItem.findMany({
     where: {
       status: 'ORDERED',
       sale: { status: { notIn: ['DRAFT', 'VOID'] }, createdAt: { gte: new Date(Date.now() - SIPARISSIZ_GUN * 86400000) } },
@@ -89,6 +122,11 @@ async function siparissizBekleyenKalemler() {
     orderBy: { sale: { createdAt: 'desc' } },
     take: 1000,
   });
+  const lensler = await bekleyenLensKalemleri().catch((e) => {
+    console.error('[bekleyen-siparis] bekleyen lens kalemleri okunamadı:', e instanceof Error ? e.message : e);
+    return [] as typeof siparisli;
+  });
+  const kalemler = [...siparisli, ...lensler];
   const hizmetDisi = kalemler.filter(
     (k) => !(k.odooCategoryId != null && HIZMET_KATEGORILERI.includes(k.odooCategoryId)) && !(k.linkedItemId && !k.linkType),
   );

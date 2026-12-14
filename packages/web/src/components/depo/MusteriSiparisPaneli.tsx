@@ -57,6 +57,8 @@ const fold = (s: string) =>
 
 const btn: React.CSSProperties = { padding: '4px 9px', borderRadius: 6, border: '1px solid #c4b5fd', backgroundColor: 'white', color: '#6d28d9', fontSize: 11, fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }
 
+const ESKI_GUN = 90
+
 export default function MusteriSiparisPaneli({
   siparisler,
   yukleniyor,
@@ -85,6 +87,9 @@ export default function MusteriSiparisPaneli({
 }) {
   const [acik, setAcik] = useState(true)
   const [ara, setAra] = useState('')
+  // 14.12.2026 — 90 günden eski bekleyenler ayrı, kapalı bölümde (aramada açılır)
+  const [eskiAcik, setEskiAcik] = useState(false)
+  const [simdi] = useState(() => Date.now())
 
   // 19.11.2026 — tamamı gelmiş siparişler yalnızca aramada (gri, bağlanamaz) görünür
   const bekleyenler = useMemo(() => siparisler.filter((s) => !s.geldi), [siparisler])
@@ -98,8 +103,12 @@ export default function MusteriSiparisPaneli({
       .map((s) => ({ s, firma: uyar(s) }))
       .sort((a, b) => Number(b.firma) - Number(a.firma) || b.s.olusturma.localeCompare(a.s.olusturma))
     const gelmis = q ? siparisler.filter((s) => s.geldi && uyan(s)).map((s) => ({ s, firma: false })) : []
-    return [...acik, ...gelmis]
-  }, [siparisler, bekleyenler, ara, firmaIpucu])
+    const sinir = simdi - ESKI_GUN * 86400000
+    const yeni = acik.filter((x) => new Date(x.s.olusturma).getTime() >= sinir)
+    const eski = acik.filter((x) => new Date(x.s.olusturma).getTime() < sinir)
+    return { yeni: [...yeni, ...gelmis], eski }
+  }, [siparisler, bekleyenler, ara, firmaIpucu, simdi])
+  const eskiGoster = eskiAcik || !!ara.trim()
 
   const musteriGrubu = (s: SiparisAday) =>
     bekleyenler.filter((x) => fold(x.musteriAdi) === fold(s.musteriAdi) && x.subeId === s.subeId)
@@ -127,7 +136,8 @@ export default function MusteriSiparisPaneli({
           {hata ? <div style={{ fontSize: 12, color: '#991b1b', marginBottom: 6 }}>{hata}</div> : null}
           {yukleniyor ? <div style={{ fontSize: 12, color: '#6b7280' }}>Siparişler okunuyor…</div> : null}
           <div style={{ maxHeight: 300, overflowY: 'auto', backgroundColor: 'white', borderRadius: 8, border: '1px solid #ede9fe' }}>
-            {liste.map(({ s, firma }) => {
+            {(() => {
+              const satir = ({ s, firma }: { s: SiparisAday; firma: boolean }) => {
               if (s.geldi) {
                 const t = s.girisTarihi ? new Date(s.girisTarihi).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
                 return (
@@ -181,8 +191,23 @@ export default function MusteriSiparisPaneli({
                   </div>
                 </div>
               )
-            })}
-            {!liste.length && !yukleniyor ? <div style={{ fontSize: 12, color: '#6b7280', padding: 10 }}>Bekleyen müşteri siparişi yok.</div> : null}
+              }
+              return (
+                <>
+                  {liste.yeni.map(satir)}
+                  {liste.eski.length ? (
+                    <div
+                      style={{ padding: '7px 10px', fontSize: 12, fontWeight: 700, color: '#92400e', backgroundColor: '#fffbeb', borderBottom: '1px solid #fde68a', cursor: 'pointer' }}
+                      onClick={() => setEskiAcik((x) => !x)}
+                    >
+                      {eskiGoster ? '▾' : '▸'} {ESKI_GUN} günden eski bekleyenler ({liste.eski.length}) — yanlışlıkla siparişte kalmış olabilir, kontrol edin
+                    </div>
+                  ) : null}
+                  {eskiGoster ? liste.eski.map(satir) : null}
+                </>
+              )
+            })()}
+            {!liste.yeni.length && !liste.eski.length && !yukleniyor ? <div style={{ fontSize: 12, color: '#6b7280', padding: 10 }}>Bekleyen müşteri siparişi yok.</div> : null}
           </div>
         </div>
       ) : null}
