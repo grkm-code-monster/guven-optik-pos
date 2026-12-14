@@ -14,6 +14,7 @@ import transferRouter from './modules/transfer/transfer.controller';
 import expenseRouter from './modules/expenses/expense.controller';
 import openAccountRouter from './modules/openaccount/openaccount.controller';
 import warrantyRouter from './modules/warranty/warranty.controller';
+import servisRouter from './modules/warranty/servis.controller';
 import uyumsoftRouter from './modules/uyumsoft/uyumsoft.controller';
 import efaturaRouter from './modules/efatura/efatura.controller';
 import gelenFaturaRouter from './modules/efatura/gelen-fatura.controller';
@@ -53,6 +54,7 @@ export function createApp() {
   app.use('/api/expenses', expenseRouter);
   app.use('/api/open-account', openAccountRouter);
   app.use('/api/warranty', warrantyRouter);
+  app.use('/api/servis', servisRouter);
   app.use('/api/uyumsoft', uyumsoftRouter);
   app.use('/api/efatura', efaturaRouter);
   app.use('/api/efatura/gelen', gelenFaturaRouter);

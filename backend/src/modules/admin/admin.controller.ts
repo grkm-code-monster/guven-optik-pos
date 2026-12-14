@@ -64,7 +64,8 @@ import etiketMerkeziRouter from './etiket-merkezi.controller';
 import hazirRaporlarRouter from '../hazir-raporlar/hazir-raporlar.controller';
 import ikmalRouter from './ikmal.controller';
 import { tahsilatKontrol, tahsilatiBagla } from './tahsilat-kontrol.service';
-import { bekleyenMusteriSiparisleri, girisSonrasiDagit, kalemSiparisleriniAc, siparisYenidenAc, type GirisLotBilgi } from './urun-giris-siparis.service';
+import { bekleyenMusteriSiparisleri, girisSonrasiDagit, kalemSiparisleriniAc, sanalSiparisIdMi, siparisYenidenAc, type GirisLotBilgi } from './urun-giris-siparis.service';
+import { bagliServisIdleri } from '../warranty/servis.service';
 import { fizikiTedarikciBul, hafizayaYaz, oneriler } from './urun-giris-oneri.service';
 import {
   belgeTumSubelerde,
@@ -3394,13 +3395,17 @@ async function urunGirisiTamamla(input: {
     }
   }
   // Bu girişle zaten bağlanmış siparişler
-  const bagliSiparisler = new Set((await prisma.ozelSiparis.findMany({ where: { urunGirisNo: input.girisNo }, select: { id: true, saleItemId: true } })).flatMap((o) => [o.id, `kalem:${o.saleItemId}`]));
+  const buGiristeBagli = await prisma.ozelSiparis.findMany({ where: { urunGirisNo: input.girisNo }, select: { id: true, saleItemId: true } });
+  const bagliSiparisler = new Set([
+    ...buGiristeBagli.flatMap((o) => [o.id, `kalem:${o.saleItemId}`]),
+    ...(await bagliServisIdleri(buGiristeBagli.map((o) => o.id))),
+  ]);
   const lotList = input.lotList.map((l: any) => ({ ...l }));
-  const kalemIds = lotList.map((l: any) => String(l?.siparisId ?? '')).filter((x: string) => x.startsWith('kalem:') && !bagliSiparisler.has(x));
+  const kalemIds = lotList.map((l: any) => String(l?.siparisId ?? '')).filter((x: string) => sanalSiparisIdMi(x) && !bagliSiparisler.has(x));
   if (kalemIds.length) {
     try {
       const esle = await kalemSiparisleriniAc(kalemIds, input.userId);
-      for (const l of lotList) if (typeof l?.siparisId === 'string' && l.siparisId.startsWith('kalem:') && !bagliSiparisler.has(l.siparisId)) l.siparisId = esle.get(l.siparisId) ?? null;
+      for (const l of lotList) if (typeof l?.siparisId === 'string' && sanalSiparisIdMi(l.siparisId) && !bagliSiparisler.has(l.siparisId)) l.siparisId = esle.get(l.siparisId) ?? null;
     } catch (ke) {
       hatalar.push(`Müşteri siparişi kaydı açılamadı: ${ke instanceof Error ? ke.message : String(ke)}`);
     }
@@ -3999,17 +4004,17 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
 
     // 19.11.2026 — "kalem:<saleItemId>" ile bağlanan (sipariş kaydı olmayan "Cam Bekleniyor") satırlar için
     // özel sipariş kaydını şimdi aç; sonraki dağıtım/UTS adımları gerçek sipariş id'siyle çalışsın.
-    if (success && lotList.some((l: any) => typeof l?.siparisId === 'string' && l.siparisId.startsWith('kalem:'))) {
+    if (success && lotList.some((l: any) => typeof l?.siparisId === 'string' && sanalSiparisIdMi(l.siparisId))) {
       try {
         const esle = await kalemSiparisleriniAc(lotList.map((l: any) => String(l?.siparisId ?? '')), (req as any).user?.userId ?? null);
         for (const l of lotList as any[]) {
-          if (typeof l?.siparisId === 'string' && l.siparisId.startsWith('kalem:')) l.siparisId = esle.get(l.siparisId) ?? null;
+          if (typeof l?.siparisId === 'string' && sanalSiparisIdMi(l.siparisId)) l.siparisId = esle.get(l.siparisId) ?? null;
         }
       } catch (ke) {
         const msg = ke instanceof Error ? ke.message : String(ke);
         console.error('[urun-giris] sipariş kaydı açılamadı:', msg);
         hatalar.push(`Müşteri siparişi kaydı açılamadı (ürünler depoda): ${msg.slice(0, 200)}`);
-        for (const l of lotList as any[]) if (typeof l?.siparisId === 'string' && l.siparisId.startsWith('kalem:')) l.siparisId = null;
+        for (const l of lotList as any[]) if (typeof l?.siparisId === 'string' && sanalSiparisIdMi(l.siparisId)) l.siparisId = null;
       }
     }
 

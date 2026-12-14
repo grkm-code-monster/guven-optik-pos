@@ -15,6 +15,7 @@ import { LOKASYON_ID_MAP, getAnaDepoLocationId } from '../odoo/odooLocations';
 import { olusturTransfer } from './transfer-olustur.service';
 import { createOzelSiparis, updateOzelSiparisDurum } from '../ozel-siparis/ozel-siparis.service';
 import { loadOdooCategoryPaths } from '../reports/report.service';
+import { kimeServisAdaylari, servisEtiketi, servisSiparisleriniAc } from '../warranty/servis.service';
 
 const CTX = { context: { active_test: false, allowed_company_ids: ODOO_ALL_COMPANY_IDS } };
 /**
@@ -140,9 +141,16 @@ async function siparissizBekleyenKalemler() {
   return hizmetDisi.filter((k) => !sipli.has(k.id)).map((k) => ({ ...k, subeKodu: subeler.get(k.sale.branchId) ?? null }));
 }
 
-/** Ürün girişinde `kalem:<saleItemId>` ile bağlanan satırlar için özel sipariş kaydını aç; eski id → yeni id */
+/** 14.12.2026 — Henüz kaydı açılmamış sanal sipariş id'leri: `kalem:<saleItemId>` ve `servis:<servisKaydiId>` */
+export function sanalSiparisIdMi(x: string): boolean {
+  return x.startsWith('kalem:') || x.startsWith('servis:');
+}
+
+/** Ürün girişinde `kalem:<saleItemId>` / `servis:<id>` ile bağlanan satırlar için özel sipariş kaydını aç; eski id → yeni id */
 export async function kalemSiparisleriniAc(ids: string[], userId: string | null): Promise<Map<string, string>> {
   const sonuc = new Map<string, string>();
+  // 14.12.2026 — servis kayıtları (garanti / yedek parça / güneş camı)
+  for (const [k, v] of await servisSiparisleriniAc(ids, userId, createOzelSiparis)) sonuc.set(k, v);
   const itemIds = [...new Set(ids.filter((x) => x.startsWith('kalem:')).map((x) => x.slice(6)))];
   if (!itemIds.length) return sonuc;
   const kalemler = await prisma.saleItem.findMany({
@@ -315,8 +323,32 @@ export async function bekleyenMusteriSiparisleri(): Promise<SiparisAday[]> {
       girisTarihi: s.urunGirisTarihi ? s.urunGirisTarihi.toISOString() : null,
     };
   });
+  // 14.12.2026 — açık servis kayıtları (firmadan parça / ürün / cam bekleyen)
+  const servisler: SiparisAday[] = (await kimeServisAdaylari().catch((e) => {
+    console.error('[bekleyen-siparis] servis kayıtları okunamadı:', e instanceof Error ? e.message : e);
+    return [];
+  })).map((r) => ({
+    id: `servis:${r.id}`,
+    musteriAdi: r.musteriAdi || 'Müşteri',
+    musteriTelefon: r.musteriTelefon,
+    subeId: r.subeKodu,
+    urunAdi: `SERVİS ${servisEtiketi(r)}`,
+    miktar: 1,
+    gelenAdet: 0,
+    kalan: 1,
+    durum: 'SERVIS',
+    tedarikciAdi: r.firma,
+    olusturma: r.createdAt,
+    satisTemsilcisi: r.acan,
+    optikCam: false,
+    recete: { sagSph: null, sagCyl: null, sagAks: null, sagAdd: null, solSph: null, solCyl: null, solAks: null, solAdd: null },
+    odooProductId: null,
+    odooTmplId: null,
+    odooUrunAdi: null,
+    odooBarkod: null,
+  }));
   // en yeni önce; gelmişler en sonda
-  return [...[...gercek, ...sanal].sort((a, b) => b.olusturma.localeCompare(a.olusturma)), ...gelmis];
+  return [...[...gercek, ...sanal, ...servisler].sort((a, b) => b.olusturma.localeCompare(a.olusturma)), ...gelmis];
 }
 
 /** 19.11.2026 — Ürün girişinde yanlış satırlar bağlanıp "geldi" yapılmış siparişi yeniden açar.

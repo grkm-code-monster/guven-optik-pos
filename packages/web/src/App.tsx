@@ -15,7 +15,7 @@ import StokSorgulaPage from './pages/StokSorgulaPage'
 import TeslimatPage from './pages/TeslimatPage'
 import EticaretPage from './pages/EticaretPage'
 import AtolyePage from './pages/AtolyePage'
-import GarantiPage from './pages/GarantiPage'
+import ServisPage from './pages/ServisPage'
 import SaleDetailPage from './pages/SaleDetailPage'
 import AdminLoginPage from './pages/admin/AdminLoginPage'
 import AdminLayout from './pages/admin/AdminLayout'
@@ -28,7 +28,7 @@ import FinansPage from './pages/admin/FinansPage'
 import PatronPage from './pages/admin/PatronPage'
 import RaporMatrisPage from './pages/admin/RaporMatrisPage'
 import HazirRaporlarPage from './pages/admin/HazirRaporlarPage'
-import GarantiYonetimPage from './pages/admin/GarantiYonetimPage'
+import ServisYonetimPage from './pages/admin/ServisYonetimPage'
 import UrunYapilandirmaPage from './pages/admin/UrunYapilandirmaPage'
 import StokYonetimiPage from './pages/admin/StokYonetimiPage'
 import SiparisYonetimiPage from './pages/admin/SiparisYonetimiPage'
@@ -137,7 +137,7 @@ export default function App() {
           <Route path="etiket-merkezi" element={<AdminYetkiRoute to="/admin/etiket-merkezi"><EtiketMerkeziPage /></AdminYetkiRoute>} />
           <Route path="etiket-sablon-duzenleyici" element={<Navigate to="/admin/etiket-merkezi?sekme=sablonlar" replace />} />
           <Route path="urun-yapilandirma" element={<UrunYapilandirmaPage />} />
-          <Route path="garanti" element={<GarantiYonetimPage />} />
+          <Route path="garanti" element={<ServisYonetimPage />} />
           <Route path="uts" element={<UtsYonetimiPage />} />
           <Route path="satis-yonetimi" element={<SatisYonetimPage />} />
           <Route path="muhasebe" element={<MuhasebePage />} />
@@ -199,7 +199,7 @@ export default function App() {
               </AtolyeRoute>
             }
           />
-          <Route path="garanti" element={<GarantiPage />} />
+          <Route path="garanti" element={<ServisPage />} />
           <Route path="stok-sorgula" element={<StokSorgulaPage />} />
           <Route
             path="settings"

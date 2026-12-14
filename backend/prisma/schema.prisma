@@ -1427,6 +1427,22 @@ model WarrantyClaim {
   refundAmount           Decimal?  @db.Decimal(10, 2)
   refundMethod           String?
 
+  // 14.12.2026 — Servis Kaydı (sadeleştirilmiş garanti/iade/yedek parça süreci). Eski kayıtlarda boştur;
+  // boşsa tür/aşama eski type/status alanlarından türetilir (servis.service.ts).
+  servisTuru        String?   // YEDEK_PARCA | ARIZA | CAM_GARANTI | GUNES_CAMI | IADE | FIRMA_IADE_STOK
+  asama             String?   // ACILDI | FIRMAYA_BILDIRILDI | FIRMA_CEVABI | YOLDA | DEPODA | MAGAZADA | TESLIM_EDILDI
+  asamaAt           DateTime? // son aşama değişikliği (gecikme hesabı)
+  asamaGecmisi      Json?     // [{ asama, at, userId, userAdi, not }]
+  marka             String?
+  model             String?
+  renk              String?
+  istenenler        String[]  @default([])
+  firmaCevabi       String?   // PARCA | YENI_URUN | UCRETLI | RET
+  fotoGonderildiAt  DateTime?
+  teslimAt          DateTime?
+  teslimEdenId      String?
+  ozelSiparisId     String?   // ürün girişinde "Kime?" ile bağlanınca açılan müşteri siparişi
+
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
