@@ -223,7 +223,8 @@ export default function StokKontrolTab() {
     } finally {
       setLoading(false)
     }
-  }, [arama, kategoriId, fiyatMin, fiyatMax, stokDurumu, sadeceStokta, lokasyon, kdv])
+    // 14.12.2026: modelArama bağımlılıklarda yoktu → Model kutusunun ESKİ değeriyle aranıyordu (bazen çıkıyor bazen çıkmıyor)
+  }, [arama, modelArama, kategoriId, fiyatMin, fiyatMax, stokDurumu, sadeceStokta, lokasyon, kdv])
 
   function toggleExpand(productId: number) {
     const willExpand = !expandedProductIds.has(productId)
