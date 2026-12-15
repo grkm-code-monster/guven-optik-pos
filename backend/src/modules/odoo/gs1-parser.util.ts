@@ -24,8 +24,42 @@ const VARIABLE_AI_STOP: Record<string, string[]> = {
 
 const MATCH_AIS = ['240', '01', '17', '11', '10', '21'];
 
+/**
+ * 15.12.2026 — Okutucular GS1 grup ayıracını (FNC1/GS) klavye düzenine göre "(" ya da "*" olarak yazıyor
+ * (ör. 010868472986131321108243(11260113101). Önceden "(" silindiği için seri sonraki alanlarla
+ * birleşiyor ve yanlış çözülüyordu (1108243 yerine 108243). Artık "(" ve "*" ayraç (GS) sayılır.
+ * İnsan-okunur yazım "(01)…(21)…" ise parantezler AI sınırı olarak çevrilir.
+ */
 export function normalizeGs1Raw(ham: string): string {
-  return String(ham ?? '').trim().replace(/\*/g, '\x1d').replace(/[()]/g, '');
+  let s = String(ham ?? '').trim();
+  if (/^\(\d{2,4}\)/.test(s)) s = s.replace(/\((\d{2,4})\)/g, '\x1d$1').replace(/^\x1d/, '');
+  return s.replace(/[(*]/g, '\x1d').replace(/\)/g, '');
+}
+
+/** UTS karekodundaki ayraç karakterleri: okutucuya göre "(" / "*" / GS, bazı kayıtlarda hiç yok */
+const UTS_AYRAC_RE = /[(*\x1d]/g;
+
+/**
+ * 15.12.2026 — UTS karekodu aramasında ayraç farkını yok sayar: kayıtta "(" ile, okutmada "*" ile
+ * (ya da tersi / hiç ayraçsız) gelse de bulunsun diye aranacak yazımları üretir.
+ */
+export function utsAramaVaryantlari(q: string): string[] {
+  const s = String(q ?? '').trim();
+  if (!s) return [];
+  const v = new Set<string>([s]);
+  if (/[(*\x1d]/.test(s)) for (const a of ['(', '*', '\x1d', '']) v.add(s.replace(UTS_AYRAC_RE, a));
+  return [...v];
+}
+
+/** Odoo domain: verilen koşulların VEYA'sı */
+export function veyaDomain(kosullar: unknown[]): unknown[] {
+  if (kosullar.length <= 1) return kosullar;
+  return [...Array(kosullar.length - 1).fill('|'), ...kosullar];
+}
+
+/** x_uts_kodu için ayraçtan bağımsız koşullar (ilike ya da =) */
+export function utsKosullari(q: string, op: 'ilike' | '=' = 'ilike', alan = 'x_uts_kodu'): unknown[] {
+  return utsAramaVaryantlari(q).map((v) => [alan, op, v]);
 }
 
 export function gtin14ToEan13(gtin14: string): string {

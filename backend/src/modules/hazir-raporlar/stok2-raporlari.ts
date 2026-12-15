@@ -28,6 +28,7 @@ import {
 } from './ortak';
 import { KULLANIM_TUR, fotograf, lokasyonSecimi, stokNotu, urunFiltresi, urunleriOku, type Urun } from './stok-raporlari';
 import { RaporHatasi, type CalistirmaBaglami, type Filtre, type RaporSonuc, type Satir } from './tipler';
+import { utsAramaVaryantlari, veyaDomain } from '../odoo/gs1-parser.util';
 
 const odooZaman = (d: Date) => d.toISOString().replace('T', ' ').slice(0, 19);
 
@@ -447,10 +448,8 @@ export async function stokSeviyeRaporu(f: Filtre): Promise<RaporSonuc> {
 export async function karekodHareketleri(f: Filtre): Promise<RaporSonuc> {
   const q = (f.ara ?? '').trim();
   if (q.length < 4) throw new RaporHatasi('Karekodu, seri ya da lot numarasını yazın veya okutun (en az 4 karakter).');
-  const varyant = [...new Set([q, q.replace(/\(/g, '*'), q.replace(/\*/g, '(')])];
-  const domain: unknown[] = [];
-  for (let i = 0; i < varyant.length * 2 - 1; i++) domain.push('|');
-  for (const v of varyant) domain.push(['name', 'ilike', v], ['x_uts_kodu', 'ilike', v]);
+  const varyant = utsAramaVaryantlari(q);
+  const domain = veyaDomain(varyant.flatMap((v) => [['name', 'ilike', v], ['x_uts_kodu', 'ilike', v]]));
   const lotlar = (await execute('stock.lot', 'search_read', [domain], {
     fields: ['id', 'name', 'product_id', 'x_uts_kodu'],
     limit: 20,

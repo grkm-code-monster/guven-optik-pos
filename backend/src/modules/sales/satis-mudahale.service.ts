@@ -22,7 +22,7 @@ import { prisma } from '../../database/prisma';
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import { faturaAlacakHesabi, faturaSirketi, odooTahsilatOlustur, odooTahsilatiFaturayaBagla, tahsilatYevmiyesi } from '../odoo/odoo-tahsilat';
 import { calculateCommission } from '../payments/commission.service';
-import { parseGs1DataMatrix } from '../odoo/gs1-parser.util';
+import { parseGs1DataMatrix, utsKosullari, veyaDomain } from '../odoo/gs1-parser.util';
 import { validateSalePickingsFromBranch, zorlaTeslimEt } from '../odoo/odoo-delivery.util';
 import { resolvePosLineTax } from '../odoo/odoo-tax.util';
 import { calcInclusiveLineAmounts } from './sale-tax.util';
@@ -762,7 +762,7 @@ export async function lotAra(saleId: string, itemId: string, q: string) {
     if (gs1?.lot) terimler.add(gs1.lot);
     if (gs1?.serial) terimler.add(gs1.serial);
     const or: unknown[] = [];
-    for (const t of terimler) or.push(['name', 'ilike', t], ['x_uts_kodu', 'ilike', t]);
+    for (const t of terimler) or.push(['name', 'ilike', t], ...utsKosullari(t));
     const dom = [['product_id', '=', productId], ...Array(or.length - 1).fill('|'), ...or];
     const lotlar = (await execute('stock.lot', 'search_read', [dom], { fields: ['id', 'name', 'x_uts_kodu', 'company_id'], limit: 20, ...TUM })) as any[];
     const st = await lotStoklari(lotlar.map((l) => l.id));
@@ -1270,7 +1270,7 @@ export async function urunAra(saleId: string, q: string) {
   for (const t of terim) {
     const ps = (await execute('product.product', 'search', [['|', '|', ['barcode', '=', t], ['default_code', '=', t], ['name', 'ilike', t]]], { limit: 15, ...TUM })) as number[];
     ps.forEach((x) => pids.add(x));
-    const ls = (await execute('stock.lot', 'search_read', [['|', ['name', '=', t], ['x_uts_kodu', '=', t]]], { fields: ['product_id'], limit: 10, ...TUM })) as any[];
+    const ls = (await execute('stock.lot', 'search_read', [veyaDomain([['name', '=', t], ...utsKosullari(t, '=')])], { fields: ['product_id'], limit: 10, ...TUM })) as any[];
     ls.forEach((l) => l.product_id && pids.add(l.product_id[0]));
   }
   const ids = [...pids].slice(0, 15);

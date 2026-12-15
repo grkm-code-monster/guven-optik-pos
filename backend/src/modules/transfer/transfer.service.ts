@@ -2,7 +2,7 @@
 import * as odooService from '../odoo/odoo.service';
 import * as odooLocations from '../odoo/odooLocations';
 import { GUNES_CAMLARI_KATEGORI_ID, getOzelIslemKategoriId, ozelIslemKategoriIdOnbellek } from '../sales/ozel-islem';
-import { normalizeTransferSearchTerm } from '../odoo/gs1-parser.util';
+import { normalizeTransferSearchTerm, utsKosullari, veyaDomain } from '../odoo/gs1-parser.util';
 import { kabulEtTransfer, baslatTransfer } from './transfer-core.service';
 import { isDevMockEnabled } from './transfer.mock';
 import { mapWithConcurrency } from '../../utils/map-with-concurrency';
@@ -1001,7 +1001,7 @@ export async function searchUrun(q, yontem, lokasyon, options) {
                 // kodları uzun GS1 kodları olduğu için kullanıcı kodun tamamını hatırlayıp
                 // yazamıyordu, bu yüzden arama hep "sonuç bulunamadı" dönüyordu. Diğer
                 // aramalar (lot, ref, ad) gibi kısmi eşleşmeye (ilike) çevrildi.
-                const lots = (await odooService.execute('stock.lot', 'search_read', [[['x_uts_kodu', 'ilike', term]]], { fields: ['id', 'name', 'product_id', 'x_uts_kodu'], limit: 20 }, companyId));
+                const lots = (await odooService.execute('stock.lot', 'search_read', [veyaDomain(utsKosullari(term))], { fields: ['id', 'name', 'product_id', 'x_uts_kodu'], limit: 20 }, companyId));
                 lotRows = lots ?? [];
                 lotIds = lotRows.map((l) => l.id);
                 productIds = lotRows.map((l) => m2oId(l.product_id)).filter((x) => x !== null);

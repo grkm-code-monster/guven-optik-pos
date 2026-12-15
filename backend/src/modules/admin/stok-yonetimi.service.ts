@@ -18,6 +18,7 @@ import {
   restoreArchivePrefixFromVariants,
 } from './archive-barcode.util';
 import { ODOO_OPTIK_CAM_CATEGORY_IDS } from '../sales/sale-item-lab.util';
+import { utsKosullari, veyaDomain } from '../odoo/gs1-parser.util';
 
 // E-Ticaret (harici) API'de sadece güneş gözlüğü ve (kontakt) lens ürünleri gösterilir —
 // reçeteli optik cam hariç (o kategori ID'leri zaten ayrı bir listede biliniyor, hariç tutulur).
@@ -1089,7 +1090,7 @@ async function stokKontrolAramaUrunleri(q: string | undefined, model: string | u
     // lot no / UTS karekodu (kısa ya da rakamsız kelimelerde taranmaz — çok geniş sonuç)
     if (k.length >= 4 && /\d/.test(k)) {
       const lots = (await execute('stock.lot', 'search_read',
-        [['|', '|', ['name', 'ilike', k], ['ref', 'ilike', k], ['x_uts_kodu', 'ilike', k]]],
+        [veyaDomain([['name', 'ilike', k], ['ref', 'ilike', k], ...utsKosullari(k)])],
         { fields: ['product_id'], limit: 2000, ...ODOO_ALL_COMPANIES_KWARGS })) ?? [];
       for (const l of lots as Array<{ product_id: unknown }>) { const pid = m2oId(l.product_id); if (pid) s.add(pid); }
     }

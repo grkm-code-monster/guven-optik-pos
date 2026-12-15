@@ -126,8 +126,11 @@ export function formatGs1FromUtsFields(uno: string, lotNo?: string | null, seriN
 
 const MATCH_AIS = ['240', '01', '17', '11', '10', '21']
 
+// 15.12.2026 — okutucular GS1 ayracını "(" ya da "*" yazıyor: ikisi de ayraç (GS) sayılır (backend gs1-parser.util ile aynı)
 function normalizeGs1Raw(ham: string): string {
-  return ham.trim().replace(/\*/g, '\x1d').replace(/[()]/g, '')
+  let s = ham.trim()
+  if (/^\(\d{2,4}\)/.test(s)) s = s.replace(/\((\d{2,4})\)/g, '\x1d$1').replace(/^\x1d/, '')
+  return s.replace(/[(*]/g, '\x1d').replace(/\)/g, '')
 }
 
 export function gtin14ToEan13(gtin14: string): string {

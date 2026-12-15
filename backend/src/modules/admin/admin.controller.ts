@@ -89,6 +89,7 @@ import { getOrCreateStockLot, isLotAvailableForReceipt } from './stock-lot.servi
 import { getOrFetchTodayRate } from './doviz-kuru.service';
 import { syncPersonelSubeFromUserId, syncOdooEmployeeIdFromPersonel, syncOdooEmployeeIdFromUser, syncEkYetkilerFromPersonel } from './personel-sube-sync';
 import { filterSecilebilirEkYetkiler } from './ek-yetki';
+import { utsKosullari, veyaDomain } from '../odoo/gs1-parser.util';
 
 const ODOO_ALL_COMPANIES_KWARGS = {
   context: { allowed_company_ids: [...ODOO_ALL_COMPANY_IDS] },
@@ -1246,7 +1247,7 @@ router.get('/stock', async (req: Request, res: Response) => {
       // kısa / harfsiz kelimelerde lot taraması yapılmaz (çok geniş sonuç)
       if (k.length < 4 || !/\d/.test(k)) return [];
       const lots = (await execute('stock.lot', 'search_read',
-        [['|', '|', ['name', 'ilike', k], ['ref', 'ilike', k], ['x_uts_kodu', 'ilike', k]]],
+        [veyaDomain([['name', 'ilike', k], ['ref', 'ilike', k], ...utsKosullari(k)])],
         { fields: ['id'], limit: 2000, ...ODOO_ALL_COMPANIES_KWARGS })) ?? [];
       const ids = lots.map((l: { id: number }) => l.id);
       ids.forEach((id: number) => eslesenLotlar.add(id));
@@ -4357,15 +4358,14 @@ router.get('/transfer-urun-ara', async (req, res) => {
 
     if (!lots.length) {
       // Lot/seri no, ürün adı, iç kod, barkod, UTS ile ara
-      const lotDomain: any[] = [
-        '|', '|', '|', '|', '|',
+      const lotDomain: any[] = veyaDomain([
         ['name', 'ilike', q],
         ['ref', 'ilike', q],
         ['product_id.name', 'ilike', q],
         ['product_id.default_code', 'ilike', q],
         ['product_id.barcode', 'ilike', q],
-        ['x_uts_kodu', 'ilike', q],
-      ]
+        ...utsKosullari(ham),
+      ])
       lots = (await execute('stock.lot', 'search_read', [lotDomain], {
         fields: LOT_FIELDS, limit: 30, ...CTX,
       })) as any[]

@@ -15,6 +15,7 @@ import {
   OZEL_SIPARIS_DURUM_SIRASI,
   isOzelSiparisAktif,
 } from './ozel-siparis.constants'
+import { utsKosullari, veyaDomain } from '../odoo/gs1-parser.util'
 
 export async function getOzelSiparisLoglari(siparisId: string) {
   return prisma.ozelSiparisLog.findMany({
@@ -220,7 +221,7 @@ export async function eslestirKarekodOdoo(karekod: string, companyId?: number | 
   const domains = [
     [['ref', '=', kod]],
     [['name', '=', kod]],
-    [['x_uts_kodu', '=', kod]],
+    veyaDomain(utsKosullari(kod, '=')),
     [['ref', 'ilike', kod]],
   ]
   for (const domain of domains) {
