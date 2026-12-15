@@ -7,6 +7,7 @@ import { createOzelSiparis } from '../ozel-siparis/ozel-siparis.service';
 import { buildOzelSiparisReceteFields } from '../ozel-siparis/ozel-siparis-recete.util';
 import type { JwtPayload } from '../auth/auth.types';
 import { assertAtolyePanelAccess } from './sale.service';
+import { atolyeServisKaydiAc } from '../warranty/servis.service';
 
 export const LAB_INCIDENT_TYPES = ['LENS_BROKEN', 'FRAME_BROKEN', 'MEASUREMENT_SHIFT'] as const;
 export type LabIncidentType = (typeof LAB_INCIDENT_TYPES)[number];
@@ -165,6 +166,9 @@ export async function reportLabIncident(
         resolutionType: null,
       },
     });
+  // 15.12.2026 — atölye kırığı için merkezde servis kaydı (cam garantisi); hata atölye işlemini durdurmaz
+  await atolyeServisKaydiAc({ saleItemId: item.id, userId: user.userId, labIncidentId: incident.id, ozelSiparisId: null, not: input.note })
+    .catch((e) => console.error('[lab-incident] servis kaydı açılamadı', e?.message ?? e));
     return {
       success: true,
       incidentId: incident.id,
@@ -189,6 +193,9 @@ export async function reportLabIncident(
     },
   });
 
+  // 15.12.2026 — atölye kırığı için merkezde servis kaydı (cam garantisi); hata atölye işlemini durdurmaz
+  await atolyeServisKaydiAc({ saleItemId: item.id, userId: user.userId, labIncidentId: incident.id, ozelSiparisId: ozelResult.data.id, not: input.note })
+    .catch((e) => console.error('[lab-incident] servis kaydı açılamadı', e?.message ?? e));
   return {
     success: true,
     incidentId: incident.id,

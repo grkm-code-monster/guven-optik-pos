@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { adminApi } from './AdminLayout'
 import {
-  AsamaRozet, ASAMA_AD, ASAMA_SIRA, ServisDetay, TUR_AD, TUR_SIRA, anaDugme, dugme, giris, istenenYazi, kart,
+  AsamaRozet, ASAMA_AD, ASAMA_SIRA, ServisDetay, TUR_AD, TUR_SIRA, anaDugme, dugme, giris, istenenYazi, kart, tl,
   type ServisSatir,
 } from '../../components/servis/ServisOrtak'
 
@@ -61,6 +61,23 @@ export default function ServisYonetimPage() {
     return m
   }, [satirlar])
 
+  // 15.12.2026 — firmalardan gelen puan / iade faturası özeti (yüklü listeden; "Hepsi" seçilirse tüm kayıtlar)
+  const firmaOzet = useMemo(() => {
+    const m = new Map<string, { puan: number; iade: number; adet: number; tutarsiz: number }>()
+    for (const s of satirlar) {
+      if (s.firmaCevabi !== 'PUAN' && s.firmaCevabi !== 'IADE_FATURASI') continue
+      const k = s.firma || '(firma yazılmamış)'
+      const o = m.get(k) ?? { puan: 0, iade: 0, adet: 0, tutarsiz: 0 }
+      o.adet++
+      if (s.firmaTutar === null) o.tutarsiz++
+      else if (s.firmaCevabi === 'PUAN') o.puan += s.firmaTutar
+      else o.iade += s.firmaTutar
+      m.set(k, o)
+    }
+    return [...m.entries()].sort((a, b) => b[1].puan + b[1].iade - (a[1].puan + a[1].iade))
+  }, [satirlar])
+  const [ozetAcik, setOzetAcik] = useState(false)
+
   if (!role || !ROLLER.includes(role)) return <Navigate to="/admin/login" replace />
 
   return (
@@ -100,8 +117,29 @@ export default function ServisYonetimPage() {
       </div>
 
       {hata ? <div style={{ color: '#991b1b', fontSize: 13 }}>{hata}</div> : null}
+      {role !== 'STORE_MANAGER' && firmaOzet.length ? (
+        <div style={kart}>
+          <button type="button" style={dugme} onClick={() => setOzetAcik(!ozetAcik)}>{ozetAcik ? '▾' : '▸'} Firma puan / iade faturası özeti ({firmaOzet.length} firma)</button>
+          {ozetAcik ? (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginTop: 8 }}>
+              <thead><tr style={{ textAlign: 'left', color: '#6b7280', fontSize: 12 }}>{['Firma', 'Kayıt', 'Puan', 'İade faturası', 'Toplam', 'Tutarı girilmemiş'].map((h) => <th key={h} style={{ padding: '4px 8px' }}>{h}</th>)}</tr></thead>
+              <tbody>
+                {firmaOzet.map(([f, o]) => (
+                  <tr key={f}>
+                    <td style={{ padding: '4px 8px' }}>{f}</td><td style={{ padding: '4px 8px' }}>{o.adet}</td>
+                    <td style={{ padding: '4px 8px' }}>{tl(o.puan)}</td><td style={{ padding: '4px 8px' }}>{tl(o.iade)}</td>
+                    <td style={{ padding: '4px 8px', fontWeight: 700 }}>{tl(o.puan + o.iade)}</td>
+                    <td style={{ padding: '4px 8px', color: o.tutarsiz ? '#991b1b' : undefined }}>{o.tutarsiz || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>Listede görünen kayıtlardan hesaplanır — tüm geçmiş için durumu "Hepsi" seçin.</div>
+        </div>
+      ) : null}
       {secili ? (
-        <ServisDetay api={adminApi} kayit={secili} merkez={role !== 'STORE_MANAGER'} onKapat={() => setSecili(null)}
+        <ServisDetay key={secili.id} api={adminApi} kayit={secili} merkez={role !== 'STORE_MANAGER'} onKapat={() => setSecili(null)}
           onDegisti={(k) => { setSecili(k); setSatirlar((x) => x.map((y) => (y.id === k.id ? k : y))) }} />
       ) : null}
 

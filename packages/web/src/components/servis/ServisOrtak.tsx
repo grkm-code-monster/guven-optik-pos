@@ -32,7 +32,22 @@ export type ServisSatir = {
   teslimAt: string | null
   gecmis: Array<{ asama: string; at: string; userAdi: string | null; not: string | null }>
   eskiKayit: boolean
+  // 15.12.2026 — 2. aşama
+  maliyet: number | null
+  musteriFiyati: number | null
+  kargoAlinacak: boolean
+  kargoUcreti: number | null
+  ucretsiz: boolean
+  ucretSatis: SatisOzet | null
+  firmaTutar: number | null
+  firmaFaturaNo: string | null
+  eskiCamGonderildiAt: string | null
+  yeniSatis: SatisOzet | null
+  kaynak: string | null
 }
+export type SatisOzet = { id: string; referansNo: string | null; netTotal: number; tarih: string }
+export const tl = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺')
+const CAM_TURLERI = ['CAM_GARANTI', 'GUNES_CAMI']
 
 export const TUR_AD: Record<string, string> = {
   YEDEK_PARCA: 'Yedek parça',
@@ -86,7 +101,13 @@ export const FIRMA_CEVAP_AD: Record<string, string> = {
   YENI_URUN: 'Yeni ürün gönderiyor',
   UCRETLI: 'Ücretli',
   RET: 'Reddetti',
+  PUAN: 'Puan yükledi',
+  IADE_FATURASI: 'İade faturası kesti',
+  BEDELSIZ: 'Bedelsiz gönderiyor',
 }
+/** Tür bazında gösterilecek firma cevapları */
+export const firmaCevaplari = (tur: string) =>
+  CAM_TURLERI.includes(tur) ? ['BEDELSIZ', 'PUAN', 'IADE_FATURASI', 'UCRETLI', 'RET'] : ['PARCA', 'YENI_URUN', 'PUAN', 'IADE_FATURASI', 'UCRETLI', 'RET']
 
 export const kart: React.CSSProperties = { background: 'white', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 14px' }
 export const etiket: React.CSSProperties = { fontSize: 11, color: '#6b7280', textTransform: 'uppercase', marginBottom: 6, fontWeight: 700 }
@@ -173,6 +194,7 @@ export function ServisDetay({ api, kayit, merkez, onDegisti, onKapat }: {
         {kayit.firmaCevabi ? <div><span style={{ color: '#6b7280' }}>Firma cevabı:</span> <b>{FIRMA_CEVAP_AD[kayit.firmaCevabi] ?? kayit.firmaCevabi}</b></div> : null}
         {kayit.barkod || kayit.lotNo ? <div><span style={{ color: '#6b7280' }}>Barkod / seri:</span> {kayit.barkod ?? '—'} / {kayit.lotNo ?? '—'}</div> : null}
         <div><span style={{ color: '#6b7280' }}>Açan:</span> {kayit.acan ?? '—'} · {trTarih(kayit.createdAt)}</div>
+        {kayit.kaynak === 'ATOLYE' ? <div><span style={{ color: '#6b7280' }}>Kaynak:</span> <b>Atölye — cam kırıldı</b></div> : null}
       </div>
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }}>
@@ -181,11 +203,18 @@ export function ServisDetay({ api, kayit, merkez, onDegisti, onKapat }: {
         {firma !== (kayit.firma ?? '') ? <button type="button" style={dugme} onClick={() => void firmaKaydet()}>Kaydet</button> : null}
       </div>
 
+      {kayit.tur !== 'FIRMA_IADE_STOK' && kayit.kaynak !== 'ATOLYE' ? (
+        <UcretBolumu api={api} kayit={kayit} merkez={merkez} kapali={kapali} onDegisti={onDegisti} />
+      ) : null}
+      {merkez || kayit.firmaCevabi || CAM_TURLERI.includes(kayit.tur) ? (
+        <FirmaSonucBolumu api={api} kayit={kayit} merkez={merkez} kapali={kapali} onDegisti={onDegisti} />
+      ) : null}
+
       {!kapali || merkez ? (
         <div style={{ background: '#f9fafb', borderRadius: 8, padding: 10, marginBottom: 10 }}>
           <div style={etiket}>Firma cevabı</div>
           <div>
-            {Object.keys(FIRMA_CEVAP_AD).map((k) => (
+            {firmaCevaplari(kayit.tur).map((k) => (
               <Cip key={k} secili={firmaCevabi === k} onClick={() => setFirmaCevabi(firmaCevabi === k ? '' : k)}>{FIRMA_CEVAP_AD[k]}</Cip>
             ))}
           </div>
@@ -211,6 +240,160 @@ export function ServisDetay({ api, kayit, merkez, onDegisti, onKapat }: {
           </div>
         )) : <div style={{ color: '#6b7280' }}>Eski kayıt — geçmiş yok.</div>}
       </div>
+    </div>
+  )
+}
+
+const sayiYaz = (n: number | null) => (n === null || n === undefined ? '' : String(n).replace('.', ','))
+const sayiOku = (v: string) => (v.trim() === '' ? null : Number(v.replace(/\./g, '').replace(',', '.')))
+
+/** Müşteriden alınacak ücret: maliyet (yalnız merkez), müşteri fiyatı (×1,20), kargo, ücretsiz, ücretin alındığı satış */
+function UcretBolumu({ api, kayit, merkez, kapali, onDegisti }: { api: AxiosInstance; kayit: ServisSatir; merkez: boolean; kapali: boolean; onDegisti: (k: ServisSatir) => void }) {
+  const [maliyet, setMaliyet] = useState(sayiYaz(kayit.maliyet))
+  const [fiyat, setFiyat] = useState(sayiYaz(kayit.musteriFiyati))
+  const [kargoVar, setKargoVar] = useState(kayit.kargoAlinacak)
+  const [kargo, setKargo] = useState(sayiYaz(kayit.kargoUcreti))
+  const [ucretsiz, setUcretsiz] = useState(kayit.ucretsiz)
+  const [adaylar, setAdaylar] = useState<SatisOzet[] | null>(null)
+  const [ref, setRef] = useState('')
+  const [hata, setHata] = useState<string | null>(null)
+  const [mesgul, setMesgul] = useState(false)
+  const kilitli = kapali && !merkez
+  const degisti = maliyet !== sayiYaz(kayit.maliyet) || fiyat !== sayiYaz(kayit.musteriFiyati) || kargoVar !== kayit.kargoAlinacak || kargo !== sayiYaz(kayit.kargoUcreti) || ucretsiz !== kayit.ucretsiz
+  const toplam = (sayiOku(fiyat) ?? 0) + (kargoVar ? sayiOku(kargo) ?? 0 : 0)
+
+  async function gonder(body: Record<string, unknown>) {
+    setHata(null); setMesgul(true)
+    try { const r = await api.patch(`/servis/${kayit.id}`, body); onDegisti(r.data); return true }
+    catch (e: any) { setHata(e?.response?.data?.message ?? 'Kaydedilemedi'); return false }
+    finally { setMesgul(false) }
+  }
+  async function kaydet() {
+    const body: Record<string, unknown> = { musteriFiyati: sayiOku(fiyat), kargoAlinacak: kargoVar, kargoUcreti: kargoVar ? sayiOku(kargo) : null, ucretsiz }
+    if (merkez) body.maliyet = sayiOku(maliyet)
+    await gonder(body)
+  }
+  async function adaylariGetir() {
+    setHata(null)
+    try { const r = await api.get(`/servis/${kayit.id}/satis-adaylari`); setAdaylar(r.data) } catch (e: any) { setHata(e?.response?.data?.message ?? 'Satışlar alınamadı') }
+  }
+
+  return (
+    <div style={{ background: '#f9fafb', borderRadius: 8, padding: 10, marginBottom: 10 }}>
+      <div style={etiket}>Ücret</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+        {merkez ? (
+          <label style={{ fontSize: 12 }}>Maliyet (yalnız merkez)
+            <input style={{ ...giris, width: 130 }} inputMode="decimal" value={maliyet} onChange={(e) => setMaliyet(e.target.value)} disabled={kilitli || ucretsiz} />
+          </label>
+        ) : null}
+        <label style={{ fontSize: 12 }}>Müşteri fiyatı
+          <input style={{ ...giris, width: 130 }} inputMode="decimal" value={fiyat} onChange={(e) => setFiyat(e.target.value)} disabled={kilitli || ucretsiz} />
+          {merkez ? (
+            <button type="button" style={{ ...dugme, padding: '3px 8px', marginTop: 4, fontSize: 12 }} disabled={kilitli || ucretsiz || !sayiOku(maliyet)}
+              onClick={() => setFiyat(sayiYaz(Math.round((sayiOku(maliyet) ?? 0) * 1.2 * 100) / 100))}>× 1,20</button>
+          ) : null}
+        </label>
+        <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={kargoVar} onChange={(e) => setKargoVar(e.target.checked)} disabled={kilitli || ucretsiz} /> Kargo ücreti alınacak
+        </label>
+        {kargoVar ? (
+          <label style={{ fontSize: 12 }}>Kargo
+            <input style={{ ...giris, width: 110 }} inputMode="decimal" value={kargo} onChange={(e) => setKargo(e.target.value)} disabled={kilitli || ucretsiz} />
+          </label>
+        ) : null}
+        <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={ucretsiz} onChange={(e) => setUcretsiz(e.target.checked)} disabled={kilitli} /> <b>Ücretsiz (garanti kapsamında)</b>
+        </label>
+        {degisti && !kilitli ? <button type="button" style={anaDugme} disabled={mesgul} onClick={() => void kaydet()}>Kaydet</button> : null}
+      </div>
+      {!ucretsiz && toplam > 0 ? (
+        <div style={{ marginTop: 8, fontSize: 13 }}>
+          Müşteriden alınacak: <b>{tl(toplam)}</b> — ücret ayrı bir satışla alınır, sonra satış buraya bağlanır.
+          <div style={{ marginTop: 6 }}>
+            {kayit.ucretSatis ? (
+              <span>✓ Ücret satışı: <b>{kayit.ucretSatis.referansNo ?? kayit.ucretSatis.id.slice(0, 8)}</b> · {tl(kayit.ucretSatis.netTotal)}
+                {!kilitli ? <button type="button" style={{ ...dugme, padding: '2px 8px', marginLeft: 8, fontSize: 12 }} onClick={() => void gonder({ ucretSatisRef: null })}>Bağı kaldır</button> : null}
+              </span>
+            ) : !kilitli ? (
+              <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <span style={{ color: '#991b1b', fontWeight: 700 }}>Ücret satışı bağlanmadı — teslim edilemez.</span>
+                <button type="button" style={dugme} onClick={() => void adaylariGetir()}>Müşterinin satışlarını göster</button>
+                <input style={{ ...giris, width: 220 }} placeholder="ya da satış no (GVNS-…)" value={ref} onChange={(e) => setRef(e.target.value)} />
+                {ref.trim() ? <button type="button" style={dugme} disabled={mesgul} onClick={() => void gonder({ ucretSatisRef: ref.trim() }).then((ok) => ok && setRef(''))}>Bağla</button> : null}
+              </span>
+            ) : null}
+            {adaylar && !kayit.ucretSatis ? (
+              <div style={{ marginTop: 6 }}>
+                {adaylar.length ? adaylar.map((a) => (
+                  <button key={a.id} type="button" style={{ ...dugme, margin: '0 6px 6px 0', fontWeight: 500 }} onClick={() => void gonder({ ucretSatisRef: a.id })}>
+                    {a.referansNo ?? a.id.slice(0, 8)} · {tl(a.netTotal)} · {trTarih(a.tarih)}
+                  </button>
+                )) : <span style={{ fontSize: 12, color: '#6b7280' }}>Kayıt açıldıktan sonra bu müşteriye satış yok. Önce ücret satışını yapın.</span>}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {ucretsiz ? <div style={{ marginTop: 6, fontSize: 12, color: '#166534' }}>Ücretsiz — teslimde ücret istenmez.</div> : null}
+      {!ucretsiz && toplam <= 0 && !kilitli ? <div style={{ marginTop: 6, fontSize: 12, color: '#6b7280' }}>Teslimden önce fiyat yazın ya da "Ücretsiz" işaretleyin.</div> : null}
+      {hata ? <div style={{ color: '#991b1b', fontSize: 12, marginTop: 6 }}>{hata}</div> : null}
+    </div>
+  )
+}
+
+/** Firma sonucu ayrıntısı: puan / iade faturası tutarı ve no (yalnız merkez), eski cam gönderildi, ret sonrası yeni satış */
+function FirmaSonucBolumu({ api, kayit, merkez, kapali, onDegisti }: { api: AxiosInstance; kayit: ServisSatir; merkez: boolean; kapali: boolean; onDegisti: (k: ServisSatir) => void }) {
+  const [tutar, setTutar] = useState(sayiYaz(kayit.firmaTutar))
+  const [faturaNo, setFaturaNo] = useState(kayit.firmaFaturaNo ?? '')
+  const [ref, setRef] = useState('')
+  const [hata, setHata] = useState<string | null>(null)
+  const kilitli = kapali && !merkez
+  const cam = CAM_TURLERI.includes(kayit.tur)
+  const parali = kayit.firmaCevabi === 'PUAN' || kayit.firmaCevabi === 'IADE_FATURASI'
+  async function gonder(body: Record<string, unknown>) {
+    setHata(null)
+    try { const r = await api.patch(`/servis/${kayit.id}`, body); onDegisti(r.data) } catch (e: any) { setHata(e?.response?.data?.message ?? 'Kaydedilemedi') }
+  }
+  if (!cam && !parali && kayit.firmaCevabi !== 'RET') return null
+  return (
+    <div style={{ background: '#f9fafb', borderRadius: 8, padding: 10, marginBottom: 10 }}>
+      <div style={etiket}>Firma sonucu</div>
+      {merkez && parali ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 8 }}>
+          <label style={{ fontSize: 12 }}>{kayit.firmaCevabi === 'PUAN' ? 'Yüklenen puan (₺)' : 'İade faturası tutarı'}
+            <input style={{ ...giris, width: 140 }} inputMode="decimal" value={tutar} onChange={(e) => setTutar(e.target.value)} />
+          </label>
+          {kayit.firmaCevabi === 'IADE_FATURASI' ? (
+            <label style={{ fontSize: 12 }}>Fatura no
+              <input style={{ ...giris, width: 170 }} value={faturaNo} onChange={(e) => setFaturaNo(e.target.value)} />
+            </label>
+          ) : null}
+          {tutar !== sayiYaz(kayit.firmaTutar) || faturaNo !== (kayit.firmaFaturaNo ?? '') ? (
+            <button type="button" style={anaDugme} onClick={() => void gonder({ firmaTutar: sayiOku(tutar), firmaFaturaNo: faturaNo })}>Kaydet</button>
+          ) : null}
+        </div>
+      ) : null}
+      {cam ? (
+        <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+          <input type="checkbox" checked={!!kayit.eskiCamGonderildiAt} disabled={kilitli} onChange={(e) => void gonder({ eskiCamGonderildi: e.target.checked })} />
+          Eski cam (inceleme için) firmaya gönderildi {kayit.eskiCamGonderildiAt ? `· ${trTarih(kayit.eskiCamGonderildiAt)}` : ''}
+        </label>
+      ) : null}
+      {kayit.firmaCevabi === 'RET' ? (
+        <div style={{ fontSize: 13 }}>
+          Firma reddetti. Müşteri yeni ürün alırsa satışı bağlayın:{' '}
+          {kayit.yeniSatis ? (
+            <b>{kayit.yeniSatis.referansNo ?? kayit.yeniSatis.id.slice(0, 8)} · {tl(kayit.yeniSatis.netTotal)}</b>
+          ) : !kilitli ? (
+            <span style={{ display: 'inline-flex', gap: 6 }}>
+              <input style={{ ...giris, width: 200 }} placeholder="satış no (GVNS-…)" value={ref} onChange={(e) => setRef(e.target.value)} />
+              {ref.trim() ? <button type="button" style={dugme} onClick={() => void gonder({ yeniSatisRef: ref.trim() }).then(() => setRef(''))}>Bağla</button> : null}
+            </span>
+          ) : '—'}
+        </div>
+      ) : null}
+      {hata ? <div style={{ color: '#991b1b', fontSize: 12, marginTop: 6 }}>{hata}</div> : null}
     </div>
   )
 }

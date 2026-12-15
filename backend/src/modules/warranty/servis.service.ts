@@ -25,7 +25,7 @@ export type ServisTuru = (typeof SERVIS_TURLERI)[number]
 export const ASAMALAR = ['ACILDI', 'FIRMAYA_BILDIRILDI', 'FIRMA_CEVABI', 'YOLDA', 'DEPODA', 'MAGAZADA', 'TESLIM_EDILDI'] as const
 export type Asama = (typeof ASAMALAR)[number]
 export const ISTENENLER = ['SAP_SAG', 'SAP_SOL', 'MENTESE', 'BURUN_PEDI', 'VIDA', 'KLIPS', 'CAM_SAG', 'CAM_SOL', 'URUN_KUTUSU', 'GARANTI_BELGESI', 'KOMPLE_URUN', 'DIGER'] as const
-export const FIRMA_CEVAPLARI = ['PARCA', 'YENI_URUN', 'UCRETLI', 'RET'] as const
+export const FIRMA_CEVAPLARI = ['PARCA', 'YENI_URUN', 'UCRETLI', 'RET', 'PUAN', 'IADE_FATURASI', 'BEDELSIZ'] as const
 
 /** Gecikme sınırı (gün): bu aşamada bundan uzun kalan kayıt "gecikti" sayılır */
 const GECIKME_GUN: Record<Asama, number> = {
@@ -104,13 +104,35 @@ export type ServisSatir = {
   teslimAt: string | null
   gecmis: Gecmis[]
   eskiKayit: boolean
+  // 15.12.2026 — 2. aşama
+  maliyet: number | null          // yalnız merkez (mağazada null)
+  musteriFiyati: number | null
+  kargoAlinacak: boolean
+  kargoUcreti: number | null
+  ucretsiz: boolean
+  ucretSatis: SatisOzet | null
+  firmaTutar: number | null       // yalnız merkez
+  firmaFaturaNo: string | null    // yalnız merkez
+  eskiCamGonderildiAt: string | null
+  yeniSatis: SatisOzet | null
+  kaynak: string | null
 }
+export type SatisOzet = { id: string; referansNo: string | null; netTotal: number; tarih: string }
+
+const sayi = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v))
 
 async function subeKodlari() {
   return new Map((await prisma.branch.findMany({ select: { id: true, code: true } })).map((b) => [b.id, b.code]))
 }
 
-function satiraCevir(c: any, subeler: Map<string, string>): ServisSatir {
+async function satisOzetleri(ids: Array<string | null | undefined>): Promise<Map<string, SatisOzet>> {
+  const t = [...new Set(ids.filter((x): x is string => !!x))]
+  if (!t.length) return new Map()
+  const ss = await prisma.sale.findMany({ where: { id: { in: t } }, select: { id: true, referansNo: true, netTotal: true, createdAt: true } })
+  return new Map(ss.map((x) => [x.id, { id: x.id, referansNo: x.referansNo, netTotal: Number(x.netTotal), tarih: x.createdAt.toISOString() }]))
+}
+
+function satiraCevir(c: any, subeler: Map<string, string>, merkez = true, satislar: Map<string, SatisOzet> = new Map()): ServisSatir {
   const asama: Asama = (c.asama as Asama) ?? eskiDurumdanAsama(c.status)
   const asamaAt: Date = c.asamaAt ?? c.updatedAt ?? c.createdAt
   const gun = Math.floor((Date.now() - new Date(asamaAt).getTime()) / 86400000)
@@ -143,7 +165,23 @@ function satiraCevir(c: any, subeler: Map<string, string>): ServisSatir {
     teslimAt: c.teslimAt ? new Date(c.teslimAt).toISOString() : null,
     gecmis: Array.isArray(c.asamaGecmisi) ? (c.asamaGecmisi as Gecmis[]) : [],
     eskiKayit: !c.asama,
+    maliyet: merkez ? sayi(c.maliyet) : null,
+    musteriFiyati: sayi(c.musteriFiyati),
+    kargoAlinacak: !!c.kargoAlinacak,
+    kargoUcreti: sayi(c.kargoUcreti),
+    ucretsiz: !!c.ucretsiz,
+    ucretSatis: c.ucretSaleId ? satislar.get(c.ucretSaleId) ?? { id: c.ucretSaleId, referansNo: null, netTotal: 0, tarih: '' } : null,
+    firmaTutar: merkez ? sayi(c.firmaTutar) : null,
+    firmaFaturaNo: merkez ? c.firmaFaturaNo ?? null : null,
+    eskiCamGonderildiAt: c.eskiCamGonderildiAt ? new Date(c.eskiCamGonderildiAt).toISOString() : null,
+    yeniSatis: c.yeniSaleId ? satislar.get(c.yeniSaleId) ?? { id: c.yeniSaleId, referansNo: null, netTotal: 0, tarih: '' } : null,
+    kaynak: c.kaynak ?? null,
   }
+}
+
+/** Tek kaydı satış özetleriyle birlikte çevir */
+async function tekSatir(c: any, user: JwtPayload | null): Promise<ServisSatir> {
+  return satiraCevir(c, await subeKodlari(), user ? merkezMi(user) : true, await satisOzetleri([c.ucretSaleId, c.yeniSaleId]))
 }
 
 const INCLUDE = { customer: true, user: true } as const
@@ -154,11 +192,12 @@ export async function servisListesi(
   f: { durum?: 'acik' | 'kapali' | 'hepsi'; branchId?: string; firma?: string; marka?: string; q?: string; geciken?: boolean; tur?: string },
 ): Promise<ServisSatir[]> {
   const where: Prisma.WarrantyClaimWhereInput = {}
+  const and: any[] = []
   if (!merkezMi(user)) {
     if (!user.branchId) throw new WarrantyError(403, 'Şube belirlenemedi.', 'FORBIDDEN')
     where.branchId = user.branchId
+    and.push({ OR: [{ kaynak: null }, { kaynak: { not: 'ATOLYE' } }] }) // atölye kırıkları yalnız merkezde (kullanıcı kararı 15.12)
   } else if (f.branchId) where.branchId = f.branchId
-  const and: any[] = []
   if (f.firma) and.push({ supplierName: { contains: f.firma, mode: 'insensitive' } })
   if (f.marka) and.push({ OR: [{ marka: { contains: f.marka, mode: 'insensitive' } }, { productName: { contains: f.marka, mode: 'insensitive' } }] })
   if (f.q) {
@@ -179,7 +218,9 @@ export async function servisListesi(
   if (and.length) (where as any).AND = and
   const kayitlar = await db.warrantyClaim.findMany({ where, include: INCLUDE, orderBy: { createdAt: 'desc' }, take: 2000 })
   const subeler = await subeKodlari()
-  let rows: ServisSatir[] = kayitlar.map((c: any) => satiraCevir(c, subeler))
+  const satislar = await satisOzetleri((kayitlar as any[]).flatMap((c) => [c.ucretSaleId, c.yeniSaleId]))
+  const merkez = merkezMi(user)
+  let rows: ServisSatir[] = kayitlar.map((c: any) => satiraCevir(c, subeler, merkez, satislar))
   const durum = f.durum ?? 'acik'
   if (durum === 'acik') rows = rows.filter((r) => r.asama !== 'TESLIM_EDILDI')
   if (durum === 'kapali') rows = rows.filter((r) => r.asama === 'TESLIM_EDILDI')
@@ -191,8 +232,8 @@ export async function servisListesi(
 export async function servisGetir(user: JwtPayload, id: string): Promise<ServisSatir> {
   const c = await db.warrantyClaim.findUnique({ where: { id }, include: INCLUDE })
   if (!c) throw new WarrantyError(404, 'Servis kaydı bulunamadı.', 'NOT_FOUND')
-  if (!merkezMi(user) && c.branchId !== user.branchId) throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
-  return satiraCevir(c, await subeKodlari())
+  if (!merkezMi(user) && (c.branchId !== user.branchId || c.kaynak === 'ATOLYE')) throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
+  return tekSatir(c, user)
 }
 
 // ───────────────────────── oluşturma ─────────────────────────
@@ -277,7 +318,7 @@ export async function servisOlustur(user: JwtPayload, g: ServisOlusturGirdi): Pr
         },
         include: INCLUDE,
       })
-      return satiraCevir(c, await subeKodlari())
+      return tekSatir(c, user)
     } catch (e: any) {
       if (e?.code === 'P2002') continue // aynı numara aynı anda alındı → tekrar dene
       throw e
@@ -310,6 +351,12 @@ export async function servisAsama(
     firmaCevabi = g.firmaCevabi
   }
   if (g.asama === 'FIRMA_CEVABI' && !firmaCevabi) throw new WarrantyError(400, 'Firma cevabını seçin.', 'VALIDATION')
+  if (g.asama === 'TESLIM_EDILDI' && c.asama && c.servisTuru !== 'FIRMA_IADE_STOK' && c.kaynak !== 'ATOLYE') {
+    // 15.12.2026 — ücret kuralı: ya "ücretsiz" ya da ücret yazılmış ve ücretin alındığı satış bağlanmış olmalı
+    const ucret = Number(c.musteriFiyati ?? 0) + (c.kargoAlinacak ? Number(c.kargoUcreti ?? 0) : 0)
+    if (!c.ucretsiz && ucret <= 0) throw new WarrantyError(400, 'Teslimden önce ücret bilgisini girin: müşteri fiyatını yazın ya da "Ücretsiz" işaretleyin.', 'UCRET_YOK')
+    if (!c.ucretsiz && ucret > 0 && !c.ucretSaleId) throw new WarrantyError(400, 'Ücret alınmadan teslim edilemez: ücretin alındığı satışı kayda bağlayın (ya da "Ücretsiz" işaretleyin).', 'UCRET_ALINMADI')
+  }
   const kullanici = await prisma.user.findUnique({ where: { id: user.userId }, select: { name: true } })
   const simdi = new Date()
   const gecmis: Gecmis[] = Array.isArray(c.asamaGecmisi) ? [...c.asamaGecmisi] : [{ asama: simdiki, at: new Date(c.createdAt).toISOString(), userId: c.userId ?? '', userAdi: null, not: 'eski kayıt' }]
@@ -326,19 +373,42 @@ export async function servisAsama(
   if (g.asama === 'FIRMAYA_BILDIRILDI' && !c.fotoGonderildiAt) data.fotoGonderildiAt = simdi
   if (g.asama === 'TESLIM_EDILDI') { data.teslimAt = simdi; data.teslimEdenId = user.userId }
   const u = await db.warrantyClaim.update({ where: { id }, data, include: INCLUDE })
-  return satiraCevir(u, await subeKodlari())
+  return tekSatir(u, user)
 }
 
 export async function servisGuncelle(
   user: JwtPayload,
   id: string,
-  g: { firma?: string | null; marka?: string | null; model?: string | null; renk?: string | null; istenenler?: string[]; aciklama?: string | null },
+  g: {
+    firma?: string | null; marka?: string | null; model?: string | null; renk?: string | null; istenenler?: string[]; aciklama?: string | null
+    maliyet?: number | string | null; musteriFiyati?: number | string | null; kargoAlinacak?: boolean; kargoUcreti?: number | string | null
+    ucretsiz?: boolean; ucretSatisRef?: string | null; firmaTutar?: number | string | null; firmaFaturaNo?: string | null
+    eskiCamGonderildi?: boolean; yeniSatisRef?: string | null
+  },
 ): Promise<ServisSatir> {
   const c = await db.warrantyClaim.findUnique({ where: { id } })
   if (!c) throw new WarrantyError(404, 'Servis kaydı bulunamadı.', 'NOT_FOUND')
-  if (!merkezMi(user)) {
-    if (c.branchId !== user.branchId) throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
+  const merkez = merkezMi(user)
+  if (!merkez) {
+    if (c.branchId !== user.branchId || c.kaynak === 'ATOLYE') throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
     if (c.asama === 'TESLIM_EDILDI') throw new WarrantyError(400, 'Kapanmış kayıt değiştirilemez.', 'INVALID_TRANSITION')
+    if (g.maliyet !== undefined || g.firmaTutar !== undefined || g.firmaFaturaNo !== undefined) throw new WarrantyError(403, 'Maliyet ve firma tutarlarını merkez girer.', 'FORBIDDEN')
+  }
+  const para = (v: number | string | null | undefined, ad: string): number | null => {
+    if (v === null || v === undefined || String(v).trim() === '') return null
+    const n = Number(String(v).replace(',', '.'))
+    if (!Number.isFinite(n) || n < 0) throw new WarrantyError(400, `${ad} geçersiz.`, 'VALIDATION')
+    return Math.round(n * 100) / 100
+  }
+  /** GVNS-… referans numarası (ya da satış id) → satış; aynı müşteri ve (mağazada) aynı şube olmalı */
+  const satisBul = async (ref: string): Promise<string> => {
+    const r = ref.trim()
+    const s = await prisma.sale.findFirst({ where: { OR: [{ referansNo: r }, { id: r }] }, select: { id: true, customerId: true, branchId: true, status: true } })
+    if (!s) throw new WarrantyError(400, `Satış bulunamadı: ${r}`, 'VALIDATION')
+    if (['DRAFT', 'VOID'].includes(String(s.status))) throw new WarrantyError(400, 'Taslak ya da iptal satış bağlanamaz.', 'VALIDATION')
+    if (c.customerId && s.customerId !== c.customerId) throw new WarrantyError(400, 'Satış bu kaydın müşterisine ait değil.', 'VALIDATION')
+    if (!merkez && s.branchId !== user.branchId) throw new WarrantyError(400, 'Satış başka mağazaya ait.', 'VALIDATION')
+    return s.id
   }
   const data: Record<string, unknown> = {}
   if (g.firma !== undefined) data.supplierName = g.firma?.trim() || null
@@ -347,8 +417,85 @@ export async function servisGuncelle(
   if (g.renk !== undefined) data.renk = g.renk?.trim() || null
   if (g.aciklama !== undefined) data.problemDesc = g.aciklama?.trim() || null
   if (g.istenenler !== undefined) data.istenenler = g.istenenler.filter((x) => (ISTENENLER as readonly string[]).includes(x))
+  if (g.maliyet !== undefined) data.maliyet = para(g.maliyet, 'Maliyet')
+  if (g.musteriFiyati !== undefined) data.musteriFiyati = para(g.musteriFiyati, 'Müşteri fiyatı')
+  if (g.kargoAlinacak !== undefined) data.kargoAlinacak = !!g.kargoAlinacak
+  if (g.kargoUcreti !== undefined) data.kargoUcreti = para(g.kargoUcreti, 'Kargo ücreti')
+  if (g.ucretsiz !== undefined) data.ucretsiz = !!g.ucretsiz
+  if (g.firmaTutar !== undefined) data.firmaTutar = para(g.firmaTutar, 'Firma tutarı')
+  if (g.firmaFaturaNo !== undefined) data.firmaFaturaNo = g.firmaFaturaNo?.trim() || null
+  if (g.eskiCamGonderildi !== undefined) data.eskiCamGonderildiAt = g.eskiCamGonderildi ? c.eskiCamGonderildiAt ?? new Date() : null
+  if (g.ucretSatisRef !== undefined) data.ucretSaleId = g.ucretSatisRef?.trim() ? await satisBul(g.ucretSatisRef) : null
+  if (g.yeniSatisRef !== undefined) data.yeniSaleId = g.yeniSatisRef?.trim() ? await satisBul(g.yeniSatisRef) : null
   const u = await db.warrantyClaim.update({ where: { id }, data, include: INCLUDE })
-  return satiraCevir(u, await subeKodlari())
+  return tekSatir(u, user)
+}
+
+/** Ücret / yeni satış bağlamak için: kaydın müşterisinin kayıt açıldıktan sonraki satışları */
+export async function servisSatisAdaylari(user: JwtPayload, id: string): Promise<SatisOzet[]> {
+  const c = await db.warrantyClaim.findUnique({ where: { id } })
+  if (!c) throw new WarrantyError(404, 'Servis kaydı bulunamadı.', 'NOT_FOUND')
+  const merkez = merkezMi(user)
+  if (!merkez && (c.branchId !== user.branchId || c.kaynak === 'ATOLYE')) throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
+  if (!c.customerId) return []
+  const ss = await prisma.sale.findMany({
+    where: { customerId: c.customerId, createdAt: { gte: new Date(new Date(c.createdAt).getTime() - 86400000) }, status: { notIn: ['DRAFT', 'VOID'] as any }, ...(merkez ? {} : { branchId: user.branchId! }) },
+    select: { id: true, referansNo: true, netTotal: true, createdAt: true },
+    orderBy: { createdAt: 'desc' },
+    take: 30,
+  })
+  return ss.map((x) => ({ id: x.id, referansNo: x.referansNo, netTotal: Number(x.netTotal), tarih: x.createdAt.toISOString() }))
+}
+
+/**
+ * 15.12.2026 — Atölyede "cam kırıldı" bildirilince otomatik servis kaydı (cam garantisi, kaynak ATOLYE).
+ * Yalnız merkezde görünür. Hata olursa atölye işlemini durdurmaz (çağıran yakalar).
+ */
+export async function atolyeServisKaydiAc(g: { saleItemId: string; userId: string; labIncidentId: string; ozelSiparisId?: string | null; not?: string | null }): Promise<string | null> {
+  const var_ = await db.warrantyClaim.findFirst({ where: { labIncidentId: g.labIncidentId }, select: { id: true } })
+  if (var_) return var_.id
+  const it = await prisma.saleItem.findUnique({
+    where: { id: g.saleItemId },
+    select: { id: true, saleId: true, lotNo: true, odooCategoryId: true, odooProductName: true, sale: { select: { customerId: true, branchId: true } } },
+  })
+  if (!it) return null
+  const kullanici = await prisma.user.findUnique({ where: { id: g.userId }, select: { name: true } })
+  const simdi = new Date()
+  const gecmis: Gecmis[] = [{ asama: 'ACILDI', at: simdi.toISOString(), userId: g.userId, userAdi: kullanici?.name ?? null, not: 'Atölye — cam kırıldı' }]
+  for (let deneme = 0; deneme < 5; deneme++) {
+    const claimNo = await yeniNo()
+    try {
+      const c = await db.warrantyClaim.create({
+        data: {
+          claimNo,
+          type: 'CUSTOMER_WARRANTY',
+          status: 'OPEN',
+          servisTuru: 'CAM_GARANTI',
+          asama: 'ACILDI',
+          asamaAt: simdi,
+          asamaGecmisi: gecmis,
+          kaynak: 'ATOLYE',
+          labIncidentId: g.labIncidentId,
+          customerId: it.sale.customerId ?? null,
+          saleId: it.saleId,
+          saleItemId: it.id,
+          branchId: it.sale.branchId,
+          userId: g.userId,
+          productName: it.odooProductName ?? 'Cam',
+          odooCategoryId: it.odooCategoryId ?? null,
+          lotNo: it.lotNo ?? null,
+          istenenler: [],
+          problemDesc: ['Atölyede cam kırıldı', g.not?.trim()].filter(Boolean).join(' — '),
+          ozelSiparisId: g.ozelSiparisId ?? null,
+        },
+      })
+      return c.id
+    } catch (e: any) {
+      if (e?.code === 'P2002') continue
+      throw e
+    }
+  }
+  return null
 }
 
 // ───────────────────────── ürün girişi "Kime?" bağı ─────────────────────────
@@ -372,7 +519,7 @@ export async function kimeServisAdaylari(): Promise<ServisSatir[]> {
   const subeler = await subeKodlari()
   return (kayitlar as any[])
     .map((c) => satiraCevir(c, subeler))
-    .filter((r) => r.tur !== 'FIRMA_IADE_STOK' && ['ACILDI', 'FIRMAYA_BILDIRILDI', 'FIRMA_CEVABI', 'YOLDA'].includes(r.asama) && r.firmaCevabi !== 'RET')
+    .filter((r) => r.tur !== 'FIRMA_IADE_STOK' && ['ACILDI', 'FIRMAYA_BILDIRILDI', 'FIRMA_CEVABI', 'YOLDA'].includes(r.asama) && !['RET', 'PUAN', 'IADE_FATURASI'].includes(r.firmaCevabi ?? ''))
 }
 
 /** "servis:<claimId>" ile bağlanan satırlar için müşteri siparişi aç, kayda bağla, aşamayı DEPODA yap. eski id → sipariş id */

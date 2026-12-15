@@ -28,6 +28,7 @@ router.get('/', sar(async (req) => servis.servisListesi(req.user!, {
   tur: str(req.query.tur),
   geciken: req.query.geciken === '1',
 })))
+router.get('/:id/satis-adaylari', sar(async (req) => servis.servisSatisAdaylari(req.user!, req.params.id)))
 router.get('/:id', sar(async (req) => servis.servisGetir(req.user!, req.params.id)))
 router.post('/', sar(async (req) => servis.servisOlustur(req.user!, req.body ?? {})))
 router.patch('/:id/asama', sar(async (req) => servis.servisAsama(req.user!, req.params.id, req.body ?? {})))

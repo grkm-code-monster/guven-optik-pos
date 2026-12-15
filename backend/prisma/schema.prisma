@@ -1437,11 +1437,25 @@ model WarrantyClaim {
   model             String?
   renk              String?
   istenenler        String[]  @default([])
-  firmaCevabi       String?   // PARCA | YENI_URUN | UCRETLI | RET
+  firmaCevabi       String?   // PARCA | YENI_URUN | UCRETLI | RET | PUAN | IADE_FATURASI | BEDELSIZ
   fotoGonderildiAt  DateTime?
   teslimAt          DateTime?
   teslimEdenId      String?
   ozelSiparisId     String?   // ürün girişinde "Kime?" ile bağlanınca açılan müşteri siparişi
+
+  // 15.12.2026 — Servis Kaydı 2. aşama: ücret, firma sonucu (puan / iade faturası / bedelsiz), atölye bağı
+  maliyet             Decimal?  @db.Decimal(12, 2) // firmanın bize maliyeti — yalnız merkez görür
+  musteriFiyati       Decimal?  @db.Decimal(12, 2)
+  kargoAlinacak       Boolean   @default(false)
+  kargoUcreti         Decimal?  @db.Decimal(12, 2)
+  ucretsiz            Boolean   @default(false)
+  ucretSaleId         String?   // ücretin alındığı ayrı satış
+  firmaTutar          Decimal?  @db.Decimal(12, 2) // puan / iade faturası tutarı — yalnız merkez görür
+  firmaFaturaNo       String?
+  eskiCamGonderildiAt DateTime?
+  yeniSaleId          String?   // firma reddedince yapılan yeni satış
+  kaynak              String?   // ATOLYE (atölye "cam kırıldı") | null (mağaza)
+  labIncidentId       String?
 
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

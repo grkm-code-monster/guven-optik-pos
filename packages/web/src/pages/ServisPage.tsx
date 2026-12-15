@@ -226,7 +226,7 @@ function Liste() {
         <button type="button" style={dugme} onClick={() => void yukle()}>Ara</button>
       </div>
       {secili ? (
-        <ServisDetay api={apiClient} kayit={secili} merkez={false} onKapat={() => setSecili(null)}
+        <ServisDetay key={secili.id} api={apiClient} kayit={secili} merkez={false} onKapat={() => setSecili(null)}
           onDegisti={(k) => { setSecili(k); setSatirlar((x) => x.map((y) => (y.id === k.id ? k : y))) }} />
       ) : null}
       <div style={{ ...kart, padding: 0, overflowX: 'auto' }}>
