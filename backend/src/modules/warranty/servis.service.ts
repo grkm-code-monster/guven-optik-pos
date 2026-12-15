@@ -116,6 +116,8 @@ export type ServisSatir = {
   eskiCamGonderildiAt: string | null
   yeniSatis: SatisOzet | null
   kaynak: string | null
+  // 15.12.2026 — 2b eski ürün
+  eskiUrun: { durum: string | null; ad: string | null; uts: string | null; manuel: boolean; secili: boolean; hareketler: Array<{ islem: string; at: string; userAdi: string | null; odoo: string | null; uts: string | null; hata: string | null }> }
 }
 export type SatisOzet = { id: string; referansNo: string | null; netTotal: number; tarih: string }
 
@@ -176,6 +178,14 @@ function satiraCevir(c: any, subeler: Map<string, string>, merkez = true, satisl
     eskiCamGonderildiAt: c.eskiCamGonderildiAt ? new Date(c.eskiCamGonderildiAt).toISOString() : null,
     yeniSatis: c.yeniSaleId ? satislar.get(c.yeniSaleId) ?? { id: c.yeniSaleId, referansNo: null, netTotal: 0, tarih: '' } : null,
     kaynak: c.kaynak ?? null,
+    eskiUrun: {
+      durum: c.eskiUrunDurum ?? null,
+      ad: c.eskiUrunAd ?? null,
+      uts: c.eskiUrunUts ?? null,
+      manuel: !!c.eskiUrunManuel,
+      secili: !!c.eskiUrunProductId || !!c.eskiUrunManuel,
+      hareketler: Array.isArray(c.eskiUrunHareketleri) ? c.eskiUrunHareketleri : [],
+    },
   }
 }
 

@@ -1457,6 +1457,14 @@ model WarrantyClaim {
   yeniSaleId          String?   // firma reddedince yapılan yeni satış
   kaynak              String?   // ATOLYE (atölye "cam kırıldı") | null (mağaza)
   labIncidentId       String?
+  // 15.12.2026 — 2b: arızalı eski ürünün stok / ÜTS takibi (servis-stok.service.ts)
+  eskiUrunDurum       String?   // null (müşteride) | MUSTERIDEN_ALINDI | FIRMAYA_GONDERILDI | MUSTERIYE_IADE
+  eskiUrunProductId   Int?
+  eskiUrunLotId       Int?
+  eskiUrunAd          String?
+  eskiUrunUts         String?
+  eskiUrunManuel      Boolean   @default(false) // kaydı yeni sistemde olmayan, elle yazılan ürün (stok hareketi yok)
+  eskiUrunHareketleri Json?     // [{ islem, at, userAdi, odoo, uts, hata }]
 
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

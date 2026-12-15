@@ -3,6 +3,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { authenticate } from '../../middleware/authenticate'
 import { WarrantyError } from './warranty.service'
 import * as servis from './servis.service'
+import * as stok from './servis-stok.service'
 
 const router = Router()
 router.use(authenticate)
@@ -28,6 +29,11 @@ router.get('/', sar(async (req) => servis.servisListesi(req.user!, {
   tur: str(req.query.tur),
   geciken: req.query.geciken === '1',
 })))
+// 15.12.2026 — 2b eski ürün stok / ÜTS
+router.get('/eski-urun-ara', sar(async (req) => stok.eskiUrunAra(str(req.query.q) ?? '')))
+router.get('/uts-firmalar', sar(async () => stok.utsDisFirmalar()))
+router.put('/:id/eski-urun', sar(async (req) => { await stok.eskiUrunAyarla(req.user!, req.params.id, req.body ?? {}); return servis.servisGetir(req.user!, req.params.id) }))
+router.post('/:id/eski-urun/:islem', sar(async (req) => { await stok.eskiUrunIslem(req.user!, req.params.id, req.params.islem as any, req.body ?? {}); return servis.servisGetir(req.user!, req.params.id) }))
 router.get('/:id/satis-adaylari', sar(async (req) => servis.servisSatisAdaylari(req.user!, req.params.id)))
 router.get('/:id', sar(async (req) => servis.servisGetir(req.user!, req.params.id)))
 router.post('/', sar(async (req) => servis.servisOlustur(req.user!, req.body ?? {})))

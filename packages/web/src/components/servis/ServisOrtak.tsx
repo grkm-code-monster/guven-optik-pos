@@ -44,6 +44,7 @@ export type ServisSatir = {
   eskiCamGonderildiAt: string | null
   yeniSatis: SatisOzet | null
   kaynak: string | null
+  eskiUrun: { durum: string | null; ad: string | null; uts: string | null; manuel: boolean; secili: boolean; hareketler: Array<{ islem: string; at: string; userAdi: string | null; odoo: string | null; uts: string | null; hata: string | null }> }
 }
 export type SatisOzet = { id: string; referansNo: string | null; netTotal: number; tarih: string }
 export const tl = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺')
@@ -205,6 +206,9 @@ export function ServisDetay({ api, kayit, merkez, onDegisti, onKapat }: {
 
       {kayit.tur !== 'FIRMA_IADE_STOK' && kayit.kaynak !== 'ATOLYE' ? (
         <UcretBolumu api={api} kayit={kayit} merkez={merkez} kapali={kapali} onDegisti={onDegisti} />
+      ) : null}
+      {kayit.tur === 'ARIZA' && kayit.kaynak !== 'ATOLYE' && kayit.eskiUrun ? (
+        <EskiUrunBolumu api={api} kayit={kayit} kapali={kapali && !merkez} onDegisti={onDegisti} />
       ) : null}
       {merkez || kayit.firmaCevabi || CAM_TURLERI.includes(kayit.tur) ? (
         <FirmaSonucBolumu api={api} kayit={kayit} merkez={merkez} kapali={kapali} onDegisti={onDegisti} />
@@ -391,6 +395,123 @@ function FirmaSonucBolumu({ api, kayit, merkez, kapali, onDegisti }: { api: Axio
               {ref.trim() ? <button type="button" style={dugme} onClick={() => void gonder({ yeniSatisRef: ref.trim() }).then(() => setRef(''))}>Bağla</button> : null}
             </span>
           ) : '—'}
+        </div>
+      ) : null}
+      {hata ? <div style={{ color: '#991b1b', fontSize: 12, marginTop: 6 }}>{hata}</div> : null}
+    </div>
+  )
+}
+
+const ESKI_ISLEM_AD: Record<string, string> = {
+  MUSTERIDEN_ALINDI: 'Müşteriden geri alındı (GARANTİ deposuna)',
+  FIRMAYA_GONDERILDI: 'Firmaya gönderildi',
+  MUSTERIYE_IADE: 'Müşteriye geri verildi',
+  FIRMADAN_GERI: 'Firmadan geri geldi',
+}
+
+/** 15.12.2026 — Arızalı eski ürün: seçim (kart / barkod / ÜTS ya da elle) + müşteriden al / firmaya gönder / müşteriye geri ver */
+function EskiUrunBolumu({ api, kayit, kapali, onDegisti }: { api: AxiosInstance; kayit: ServisSatir; kapali: boolean; onDegisti: (k: ServisSatir) => void }) {
+  const e = kayit.eskiUrun
+  const [q, setQ] = useState('')
+  const [sonuc, setSonuc] = useState<Array<{ productId: number; ad: string; barkod: string | null; lotId: number | null; lotAdi: string | null; uts: string | null }> | null>(null)
+  const [elle, setElle] = useState(false)
+  const [m, setM] = useState({ marka: '', model: '', renk: '', olcu: '', uts: '' })
+  const [firmalar, setFirmalar] = useState<Array<{ id: string; ad: string; kurumNo: string | null }> | null>(null)
+  const [firmaId, setFirmaId] = useState('')
+  const [hata, setHata] = useState<string | null>(null)
+  const [mesgul, setMesgul] = useState(false)
+
+  async function calis(fn: () => Promise<{ data: ServisSatir }>) {
+    setHata(null); setMesgul(true)
+    try { const r = await fn(); onDegisti(r.data) } catch (x: any) { setHata(x?.response?.data?.message ?? 'İşlem yapılamadı') } finally { setMesgul(false) }
+  }
+  async function ara() {
+    setHata(null)
+    try { const r = await api.get('/servis/eski-urun-ara', { params: { q } }); setSonuc(r.data) } catch (x: any) { setHata(x?.response?.data?.message ?? 'Aranamadı') }
+  }
+  async function firmalariGetir() {
+    try { const r = await api.get('/servis/uts-firmalar'); setFirmalar(r.data) } catch { setFirmalar([]) }
+  }
+  function islem(ad: string, body: Record<string, unknown> = {}) {
+    const metin: Record<string, string> = {
+      MUSTERIDEN_ALINDI: 'Eski ürün müşteriden alındı olarak işaretlensin mi? (GARANTİ deposuna giriş + ÜTS tüketiciden iade)',
+      FIRMAYA_GONDERILDI: 'Eski ürün firmaya gönderildi olarak işaretlensin mi? (GARANTİ deposundan çıkış + ÜTS firmaya verme)',
+      MUSTERIYE_IADE: 'Eski ürün müşteriye geri verilsin mi? (ÜTS tüketiciye verme)',
+    }
+    if (!window.confirm(metin[ad])) return
+    void calis(() => api.post(`/servis/${kayit.id}/eski-urun/${ad}`, body))
+  }
+
+  return (
+    <div style={{ background: '#f9fafb', borderRadius: 8, padding: 10, marginBottom: 10 }}>
+      <div style={etiket}>Arızalı eski ürün (stok / ÜTS)</div>
+      {e.secili ? (
+        <div style={{ fontSize: 13, marginBottom: 6 }}>
+          <b>{e.ad}</b>{e.manuel ? <span style={{ color: '#92400e' }}> · sistemde kaydı yok (elle yazıldı, stok hareketi yapılmaz)</span> : null}
+          {e.uts ? <div style={{ fontSize: 11, color: '#6b7280' }}>ÜTS: {e.uts}</div> : <div style={{ fontSize: 11, color: '#92400e' }}>ÜTS kodu yok — ÜTS bildirimi yapılamaz</div>}
+        </div>
+      ) : !kapali ? (
+        <div style={{ marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 4 }}>Satıştan açıldıysa ürün otomatik bulunur. Değilse ürünü okutun / arayın; sistemde kaydı yoksa elle yazın.</div>
+          {!elle ? (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <input style={{ ...giris, maxWidth: 320 }} placeholder="Barkod, ÜTS karekodu ya da ürün adı" value={q} onChange={(x) => setQ(x.target.value)} onKeyDown={(x) => { if (x.key === 'Enter') void ara() }} />
+              <button type="button" style={dugme} onClick={() => void ara()}>Ara</button>
+              <button type="button" style={dugme} onClick={() => setElle(true)}>Sistemde kaydı yok — elle yaz</button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {(['marka', 'model', 'renk', 'olcu'] as const).map((k) => (
+                <input key={k} style={{ ...giris, width: 120 }} placeholder={k === 'olcu' ? 'ölçü' : k} value={m[k]} onChange={(x) => setM({ ...m, [k]: x.target.value })} />
+              ))}
+              <input style={{ ...giris, width: 300 }} placeholder="ÜTS karekodu (okutun)" value={m.uts} onChange={(x) => setM({ ...m, uts: x.target.value })} />
+              <button type="button" style={anaDugme} disabled={mesgul} onClick={() => void calis(() => api.put(`/servis/${kayit.id}/eski-urun`, { manuel: { marka: m.marka, model: m.model, renk: m.renk, olcu: m.olcu }, uts: m.uts }))}>Kaydet</button>
+              <button type="button" style={dugme} onClick={() => setElle(false)}>Vazgeç</button>
+            </div>
+          )}
+          {sonuc ? (
+            <div style={{ marginTop: 6 }}>
+              {sonuc.length ? sonuc.map((u) => (
+                <button key={`${u.productId}-${u.lotId ?? ''}`} type="button" style={{ ...dugme, margin: '0 6px 6px 0', fontWeight: 500, textAlign: 'left' }}
+                  onClick={() => void calis(() => api.put(`/servis/${kayit.id}/eski-urun`, { productId: u.productId, lotId: u.lotId, uts: u.uts }))}>
+                  {u.ad}{u.lotAdi ? ` · ${u.lotAdi}` : ''}{u.barkod ? ` · ${u.barkod}` : ''}
+                </button>
+              )) : <span style={{ fontSize: 12, color: '#6b7280' }}>Bulunamadı — "Sistemde kaydı yok — elle yaz" seçin.</span>}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div style={{ fontSize: 12, marginBottom: 6 }}>Durum: <b>{e.durum ? ESKI_ISLEM_AD[e.durum] ?? e.durum : 'Müşteride'}</b></div>
+      {!kapali ? (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {!e.durum ? <button type="button" style={dugme} disabled={mesgul} onClick={() => islem('MUSTERIDEN_ALINDI')}>Müşteriden aldık</button> : null}
+          {e.durum === 'MUSTERIDEN_ALINDI' ? (
+            <>
+              {firmalar === null ? <button type="button" style={dugme} onClick={() => void firmalariGetir()}>Firmaya gönder…</button> : (
+                <>
+                  <select style={{ ...giris, maxWidth: 260 }} value={firmaId} onChange={(x) => setFirmaId(x.target.value)}>
+                    <option value="">ÜTS firması seçin (yoksa ÜTS bildirimi yapılmaz)</option>
+                    {firmalar.map((f) => <option key={f.id} value={f.id}>{f.ad}{f.kurumNo ? ` · ${f.kurumNo}` : ''}</option>)}
+                  </select>
+                  <button type="button" style={dugme} disabled={mesgul} onClick={() => islem('FIRMAYA_GONDERILDI', { disFirmaId: firmaId || null })}>Firmaya gönderildi</button>
+                </>
+              )}
+            </>
+          ) : null}
+          {e.durum === 'MUSTERIDEN_ALINDI' || e.durum === 'FIRMAYA_GONDERILDI' ? (
+            <button type="button" style={dugme} disabled={mesgul} onClick={() => islem('MUSTERIYE_IADE')}>Firma reddetti — müşteriye geri verildi</button>
+          ) : null}
+        </div>
+      ) : null}
+      {e.hareketler.length ? (
+        <div style={{ fontSize: 11, marginTop: 6 }}>
+          {e.hareketler.map((h, i) => (
+            <div key={i} style={{ padding: '2px 0', borderBottom: '1px solid #f3f4f6' }}>
+              {trTarih(h.at)} · <b>{ESKI_ISLEM_AD[h.islem] ?? h.islem}</b>{h.userAdi ? ` · ${h.userAdi}` : ''}{h.odoo ? ` · Odoo: ${h.odoo}` : ''}{h.uts ? ` · ${h.uts}` : ''}
+              {h.hata ? <div style={{ color: '#991b1b', fontWeight: 700 }}>⚠ {h.hata}</div> : null}
+            </div>
+          ))}
         </div>
       ) : null}
       {hata ? <div style={{ color: '#991b1b', fontSize: 12, marginTop: 6 }}>{hata}</div> : null}

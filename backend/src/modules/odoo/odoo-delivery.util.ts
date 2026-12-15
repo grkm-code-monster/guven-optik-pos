@@ -2,7 +2,7 @@ import { execute, ODOO_ALL_COMPANY_IDS } from './odoo.service';
 
 /** Stok quant kaydı satışın şirketinden farklı company_id altında olsa bile
  *  rezervasyon/teslimat işleminin görebilmesi için tüm şirketleri izinli kıl. */
-function allCompaniesValidateKwargs(companyId: number) {
+export function allCompaniesValidateKwargs(companyId: number) {
   return {
     context: {
       skip_backorder: true,
