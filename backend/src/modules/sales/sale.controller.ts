@@ -50,6 +50,7 @@ function handleSaleError(err: unknown, res: Response): boolean {
     NOT_LAB_ELIGIBLE_ITEM: { status: 400, message: 'Bu ürün laboratuvar sürecine tabi değil.' },
     FORBIDDEN_ATOLYE_BRANCH: { status: 403, message: 'Bu atölye kuyruğuna erişim yetkiniz yok.' },
     NOT_IN_ATOLYE: { status: 400, message: 'Kalem atölye kuyruğunda değil.' },
+    ATOLYE_ZATEN_MERKEZ: { status: 409, message: 'İş zaten GVN2 atölyesinde.' },
     INVALID_ITEM_STATUS: { status: 400, message: 'Kalem durumu sorun bildirimi için uygun değil.' },
     PRODUCT_ID_MISSING: { status: 400, message: 'Odoo ürün ID bulunamadı.' },
     LAB_INCIDENT_NOT_FOUND: { status: 404, message: 'Olay kaydı bulunamadı.' },
@@ -456,9 +457,11 @@ router.get('/payment-banks', async (req: Request, res: Response, next: NextFunct
   }
 });
 
-router.get('/atolye-branches', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/atolye-branches', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const branches = await saleService.getAtolyeBranches();
+    // 15.12.2026: şubenin öncelikli atölyesi + GVN2 (bkz. getAtolyeBranches)
+    const subeId = typeof req.query.subeId === 'string' && req.query.subeId.trim() ? req.query.subeId.trim() : req.user?.branchId ?? null;
+    const branches = await saleService.getAtolyeBranches(subeId);
     return res.status(200).json({ success: true, data: branches });
   } catch (err) {
     if (handleSaleError(err, res)) return;
@@ -483,6 +486,17 @@ router.get('/atolye-kuyruk', async (req: Request, res: Response, next: NextFunct
 
     const items = await saleService.getAtolyeKuyruk(req.user!, branchId, durumRaw);
     return res.status(200).json({ success: true, data: items });
+  } catch (err) {
+    if (handleSaleError(err, res)) return;
+    next(err);
+  }
+});
+
+router.post('/atolye/:itemId/merkeze-yonlendir', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const not = typeof req.body?.not === 'string' ? req.body.not : undefined;
+    const result = await saleService.atolyeMerkezeYonlendir(req.user!, req.params.itemId, not);
+    return res.status(200).json({ success: true, data: result });
   } catch (err) {
     if (handleSaleError(err, res)) return;
     next(err);

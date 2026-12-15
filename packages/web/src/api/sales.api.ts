@@ -212,6 +212,11 @@ export async function getAtolyeKuyruk(params: {
   return res.data.data ?? res.data
 }
 
+/** 15.12.2026 — Atölye işi yapamıyorsa GVN2 atölyesine yönlendirir. */
+export async function atolyeMerkezeYonlendir(itemId: string, not?: string): Promise<void> {
+  await apiClient.post(`/sales/atolye/${itemId}/merkeze-yonlendir`, not ? { not } : {})
+}
+
 export async function updateSaleItemStatus(
   saleId: string,
   itemId: string,

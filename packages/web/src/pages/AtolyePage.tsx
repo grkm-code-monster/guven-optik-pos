@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  atolyeMerkezeYonlendir,
   confirmLabIncidentTransfer,
   getAtolyeKuyruk,
   reportLabIncident,
@@ -123,6 +124,22 @@ export default function AtolyePage() {
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
       setError(msg ?? 'Durum güncellenemedi.')
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  // 15.12.2026 — yapılamayan işi GVN2 atölyesine yönlendir
+  async function merkezeYonlendir(item: AtolyeKuyrukItem) {
+    if (updatingId) return
+    if (!window.confirm(`${item.sale.customer?.name ?? 'Müşteri'} — ${itemLabel(item)}\n\nBu iş GVN2 atölyesine gönderilsin mi? Listeden çıkar, GVN2'nin listesine düşer.`)) return
+    setUpdatingId(item.id)
+    try {
+      await atolyeMerkezeYonlendir(item.id)
+      await load()
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+      setError(msg ?? 'Yönlendirilemedi.')
     } finally {
       setUpdatingId(null)
     }
@@ -319,6 +336,25 @@ export default function AtolyePage() {
                     >
                       ⚠️ Sorun Bildir
                     </button>
+                    {user?.branchCode !== 'GVN2' && (
+                      <button
+                        type="button"
+                        disabled={updatingId === item.id}
+                        onClick={() => merkezeYonlendir(item)}
+                        style={{
+                          padding: '10px 16px',
+                          borderRadius: 8,
+                          border: '1px solid #1f4e78',
+                          background: 'white',
+                          color: '#1f4e78',
+                          fontWeight: 600,
+                          fontSize: 13,
+                          cursor: updatingId === item.id ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        ↪ Yapamıyoruz — GVN2&apos;ye gönder
+                      </button>
+                    )}
                   </div>
                 )}
 

@@ -716,12 +716,51 @@ export async function getAtolyeKuyruk(
   });
 }
 
-export async function getAtolyeBranches() {
-  return prisma.branch.findMany({
+/** Mağazaların yapamadığı işlerin gittiği merkez atölye (15.12.2026). */
+export const MERKEZ_ATOLYE_KODU = 'GVN2';
+
+/**
+ * Laboratuvara gönderimde seçilebilecek atölyeler.
+ * 15.12.2026: şubenin öncelikli atölyesi (Branch.varsayilanAtolyeId) tanımlıysa liste
+ * [öncelikli atölye, GVN2] olur ve öncelikli olan İLK sırada gelir (ekran ilkini seçili açar).
+ * Tanımlı değilse (ör. merkez/admin kullanıcısı) eskisi gibi bütün atölyeler.
+ */
+export async function getAtolyeBranches(subeId?: string | null) {
+  const hepsi = await prisma.branch.findMany({
     where: { hasAtolye: true, isActive: true },
     select: { id: true, name: true, code: true },
     orderBy: { name: 'asc' },
   });
+  if (!subeId) return hepsi;
+  const sube = (await (prisma as any).branch.findUnique({ where: { id: subeId }, select: { varsayilanAtolyeId: true } })) as { varsayilanAtolyeId: string | null } | null;
+  const oncelikli = hepsi.find((b) => b.id === sube?.varsayilanAtolyeId);
+  if (!oncelikli) return hepsi;
+  const merkez = hepsi.find((b) => b.code === MERKEZ_ATOLYE_KODU);
+  return merkez && merkez.id !== oncelikli.id ? [oncelikli, merkez] : [oncelikli];
+}
+
+/**
+ * 15.12.2026 — Atölye (GVN3/GVN6 …) kendisine gelen işi yapamıyorsa işi GVN2 atölyesine yönlendirir.
+ * Sadece atölyede bekleyen (IN_LAB) kalem; işi yapan atölyenin kuyruğuna erişimi olan kullanıcı.
+ */
+export async function atolyeMerkezeYonlendir(user: JwtPayload, saleItemId: string, not?: string) {
+  const item = await prisma.saleItem.findUnique({ where: { id: saleItemId }, select: { id: true, status: true, atolyeBranchId: true, saleId: true } });
+  if (!item) throw codeError('SALE_ITEM_NOT_FOUND', 'Kalem bulunamadı.');
+  if (item.status !== ItemStatus.IN_LAB || !item.atolyeBranchId) throw codeError('NOT_IN_ATOLYE', 'Kalem atölye kuyruğunda değil.');
+  assertAtolyePanelAccess(user, item.atolyeBranchId);
+  const merkez = await prisma.branch.findUnique({ where: { code: MERKEZ_ATOLYE_KODU } });
+  if (!merkez?.hasAtolye || !merkez.isActive) throw codeError('ATOLYE_BRANCH_INVALID', 'GVN2 atölyesi tanımlı değil.');
+  if (merkez.id === item.atolyeBranchId) throw codeError('ATOLYE_ZATEN_MERKEZ', 'İş zaten GVN2 atölyesinde.');
+  await prisma.$transaction([
+    prisma.saleItem.update({ where: { id: item.id }, data: { atolyeBranchId: merkez.id } }),
+    prisma.auditLog.create({
+      data: {
+        userId: user.userId, action: 'ATOLYE_YONLENDIR', entity: 'SaleItem', entityId: item.id,
+        payload: { saleId: item.saleId, eskiAtolyeId: item.atolyeBranchId, yeniAtolyeId: merkez.id, not: not?.trim() || null },
+      },
+    }),
+  ]);
+  return { ok: true, atolyeBranchId: merkez.id };
 }
 
 // Personel Fiyat Listesi: Fiyat = (maliyet × (1 + KDV oranı)) × 1.20

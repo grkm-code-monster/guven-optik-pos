@@ -49,6 +49,7 @@ model Branch {
   code            String    @unique
   isActive        Boolean   @default(true)
   hasAtolye       Boolean   @default(false)
+  varsayilanAtolyeId String? // 15.12.2026: laboratuvara gönderimde önce bu atölye seçili gelir (yanında yalnız GVN2)
   sirketId        Int?
   sirketAdi       String?
   vkn             String?
