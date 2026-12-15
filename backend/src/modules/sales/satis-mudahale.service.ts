@@ -1118,7 +1118,9 @@ export async function fiyatDuzeltUygula(saleId: string, g: FiyatGirdi, sebep: st
           await faturaSatirlariYaz(f, soYaz.filter((e) => e.fs).map((e) => ({ fsId: e.fs!.id, vals: { price_unit: e.fs!.price_unit, discount: e.fs!.discount, tax_ids: [[6, 0, e.fs!.tax_ids]] } })));
         });
         const [son] = (await execute('account.move', 'read', [[f.id], ['amount_total', 'state']], TUM)) as any[];
-        const beklenen = yuvarla(Number(once[0]?.amount_total ?? 0) + soYaz.filter((e) => e.fs).reduce((s, e) => s + (e.d.yeni.lineTotal - e.d.eski.lineTotal), 0));
+        // Beklenen fark Odoo'nun ESKİ satır toplamından hesaplanır (POS'tan değil): Odoo satırı POS'tan
+        // kuruşlarca farklıysa (plan uyarısı "zaten farklıydı"), düzeltme onu da POS değerine eşitler.
+        const beklenen = yuvarla(Number(once[0]?.amount_total ?? 0) + soYaz.filter((e) => e.fs).reduce((s, e) => s + (e.d.yeni.lineTotal - Number(e.so!.price_total)), 0));
         if (son?.state !== 'posted') throw new Error('fatura yeniden onaylanamadı');
         // Odoo indirim yüzdesi 2 hanelidir → büyük tutarlarda kuruş düzeyinde yuvarlama payı
         const tolerans = 0.05 + soYaz.filter((e) => e.fs).reduce((s, e) => s + e.d.yeni.unitPrice * e.d.item.qty * 0.00005, 0);
