@@ -3884,27 +3884,53 @@ function UrunGirisTab() {
   function satiraFormBagla(f: FormAday, k: FormKalemAday) {
     const satir = satirlar.find((x) => x.id === formSatirId)
     if (!satir) return
-    let kul = 0
-    for (const x of satirlar) if (x.formBag?.formId === f.id && x.formBag.kalemKey === k.key && x.id !== satir.id) kul += x.miktar || 0
-    const kalan = k.kalan - kul
-    if ((satir.miktar || 1) > kalan) {
-      setEslestirmeMesaj({ tip: 'warn', text: `Form #${f.no} bu kalemde kalan ${Math.max(0, kalan)} adet var, satır ${satir.miktar} adet. Fazlası siparişte yok — satırı bölün ya da fazlasını formsuz bırakın.` })
+    const bosAdet = (kk: FormKalemAday) => {
+      let kul = 0
+      for (const x of satirlar) if (x.formBag?.formId === f.id && x.formBag.kalemKey === kk.key && x.id !== satir.id) kul += x.miktar || 0
+      return kk.kalan - kul
+    }
+    // 15.12.2026: form aynı ürünü 1'er adetlik AYRI kalemler halinde tutabiliyor (ör. SO4492/40 C6056 52 ×2 satır).
+    // Satır adedi seçilen kalemden fazlaysa, formdaki AYNI ürünün diğer kalemleri de kullanılır ve fatura satırı
+    // kalem başına bölünür. Yetmezse (ya da satır müşteri siparişine bağlıysa) eskisi gibi uyarı.
+    const ayniUrunKalem = (kk: FormKalemAday) => kk.key !== k.key && (k.varyantId ? kk.varyantId === k.varyantId : (kk.odooAd ?? kk.urunAdi) === (k.odooAd ?? k.urunAdi))
+    const istenen = satir.miktar || 1
+    const parcalar: Array<{ k: FormKalemAday; adet: number }> = []
+    let kalanIstek = istenen
+    for (const kk of [k, ...f.kalemler.filter(ayniUrunKalem)]) {
+      const bos = bosAdet(kk)
+      if (bos <= 0 || kalanIstek <= 0) continue
+      const a = Math.min(bos, kalanIstek)
+      parcalar.push({ k: kk, adet: a })
+      kalanIstek -= a
+    }
+    if (kalanIstek > 0 || (parcalar.length > 1 && satir.siparisBag)) {
+      const toplamBos = parcalar.reduce((t, p) => t + p.adet, 0)
+      setEslestirmeMesaj({ tip: 'warn', text: satir.siparisBag
+        ? `Satır ${istenen} adet ve müşteri siparişine bağlı — Form #${f.no} kalemlerine bölünemez. Satırı 1'er adet olarak ayırıp tek tek bağlayın.`
+        : `Form #${f.no}'da bu üründen kalan ${Math.max(0, toplamBos)} adet var, satır ${istenen} adet. Fazlası siparişte yok — satırı bölün ya da fazlasını formsuz bırakın.` })
       return
     }
+    let urunuDegistir = !satir.eslesti
     if (satir.eslesti && satir.bizimUrunOdooId && !ayniUrun(satir, k)) {
       const ok = window.confirm(
         `DİKKAT — ürünler farklı:\n\nFaturadaki satır: ${satir.tedarikciUrunAdi}\nBizim ürün: ${satir.bizimUrunAdi}\n\nForm #${f.no} kalemi: ${k.odooAd ?? k.urunAdi}\n\nTamam derseniz forma bağlanır, ürün FATURADAKİ GİBİ kalır.`,
       )
       if (!ok) return
-      setSatirlar((prev) => prev.map((x) => (x.id === satir.id ? formBagUygula(x, f, k, false) : x)))
-    } else {
-      setSatirlar((prev) => prev.map((x) => (x.id === satir.id ? formBagUygula(x, f, k, !x.eslesti) : x)))
+      urunuDegistir = false
     }
+    setSatirlar((prev) => prev.flatMap((x) => {
+      if (x.id !== satir.id) return [x]
+      return parcalar.map((p, i) => formBagUygula(
+        { ...x, id: i === 0 ? x.id : `s-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`, miktar: p.adet },
+        f, p.k, urunuDegistir,
+      ))
+    }))
+    const bolundu = parcalar.length > 1 ? ` Satır ${parcalar.length} parçaya bölündü (${parcalar.map((p) => p.adet).join(' + ')} adet), her biri ayrı form kalemine bağlı.` : ''
     setEslestirmeMesaj({
       tip: k.varyantId || satir.eslesti ? 'ok' : 'warn',
-      text: k.varyantId || satir.eslesti
-        ? `Satır Form #${f.no} kalemine bağlandı — ${k.odooAd ?? k.urunAdi}`
-        : `Satır Form #${f.no} kalemine bağlandı. Bu kalemin kartı açılmamış — "Bizim Ürünümüz"ü elle seçin.`,
+      text: (k.varyantId || satir.eslesti
+        ? `Satır Form #${f.no} kalemine bağlandı — ${k.odooAd ?? k.urunAdi}.`
+        : `Satır Form #${f.no} kalemine bağlandı. Bu kalemin kartı açılmamış — "Bizim Ürünümüz"ü elle seçin.`) + bolundu,
     })
     setFormSatirId(null)
   }
@@ -3912,18 +3938,37 @@ function UrunGirisTab() {
   function formuFaturaylaEslestir(f: FormAday) {
     const yerel = new Map(f.kalemler.map((k) => [k.key, k.kalan - (formKullanim.m.get(`${f.id}|${k.key}`) ?? 0)]))
     let baglanan = 0
-    const yeni = satirlar.map((x) => {
-      if (x.formBag) return x
+    const yeni = satirlar.flatMap((x) => {
+      if (x.formBag) return [x]
       const kod = (x.tedarikciKodu ?? '').trim()
       const ad = x.tedarikciUrunAdi ?? ''
-      const k = f.kalemler.find((kk) => (yerel.get(kk.key) ?? 0) >= (x.miktar || 1) && (
+      const uyar = (kk: FormKalemAday) => (yerel.get(kk.key) ?? 0) > 0 && (
         ayniUrun(x, kk)
         || (!x.eslesti && !!kk.barkod && kk.barkod.length >= 8 && (kod === kk.barkod || ad.includes(kk.barkod)))
-      ))
-      if (!k) return x
-      yerel.set(k.key, (yerel.get(k.key) ?? 0) - (x.miktar || 1))
+      )
+      const istenen = x.miktar || 1
+      const k = f.kalemler.find((kk) => uyar(kk) && (yerel.get(kk.key) ?? 0) >= istenen)
+      if (k) {
+        yerel.set(k.key, (yerel.get(k.key) ?? 0) - istenen)
+        baglanan++
+        return [formBagUygula(x, f, k, !x.eslesti)]
+      }
+      // 15.12.2026: aynı ürün formda 1'er adetlik ayrı kalemlerse → satırı kalemlere böl (müşteri siparişine bağlı satır hariç)
+      if (x.siparisBag) return [x]
+      const adaylar = f.kalemler.filter(uyar)
+      if (adaylar.reduce((t, kk) => t + (yerel.get(kk.key) ?? 0), 0) < istenen) return [x]
+      const parcalar: FaturaSatiri[] = []
+      let kalanIstek = istenen
+      for (const kk of adaylar) {
+        if (kalanIstek <= 0) break
+        const a = Math.min(yerel.get(kk.key) ?? 0, kalanIstek)
+        if (a <= 0) continue
+        yerel.set(kk.key, (yerel.get(kk.key) ?? 0) - a)
+        kalanIstek -= a
+        parcalar.push(formBagUygula({ ...x, id: parcalar.length ? `s-${Date.now()}-${parcalar.length}-${Math.random().toString(36).slice(2, 6)}` : x.id, miktar: a }, f, kk, !x.eslesti))
+      }
       baglanan++
-      return formBagUygula(x, f, k, !x.eslesti)
+      return parcalar
     })
     setSatirlar(yeni)
     setFormSatirId(null)
