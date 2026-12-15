@@ -333,6 +333,7 @@ model SaleItem {
   odooProductId   String?
   odooProductName String?
   lotNo           String?
+  stoksuzKaynak   String?   // 15.12.2026 — stoksuz lens/solüsyon satışında kasadaki cevap: FIRMA (firmadan sipariş) | MAGAZA (mağazada vardı, teslim edildi)
   qty             Int     @default(1)
   unitPrice       Decimal @db.Decimal(10, 2)
   discount        Decimal @db.Decimal(10, 2) @default(0)

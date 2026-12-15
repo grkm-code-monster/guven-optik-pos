@@ -15,6 +15,7 @@ import { appendPartnerNote, execute } from '../odoo/odoo.service';
 import { faturaAlacakHesabi, faturaSirketi, odooTahsilatOlustur, odooTahsilatiFaturayaBagla, tahsilatYevmiyesi } from '../odoo/odoo-tahsilat';
 import { getCompanyIdFromLokasyon, resolveBranchStockLocationId } from '../odoo/odooLocations';
 import { resolveWarehouseIdForCompany, validateSalePickingsFromBranch } from '../odoo/odoo-delivery.util';
+import { stoksuzKaynakUygula } from './lens-kapat.service';
 import { ODOO_TAX_CHART_COMPANY_ID, readProductSaleTaxRate, resolvePosLineTax } from '../odoo/odoo-tax.util';
 import { resolveStandardPriceAcrossCompanies } from '../odoo/odoo-standard-price.util';
 import { createBildirimler } from '../bildirim/bildirim.service';
@@ -249,6 +250,7 @@ export async function addSaleItem(saleId: string, input: AddSaleItemInputType) {
         linkType: input.linkType,
         status: ItemStatus.PENDING,
         maintenanceNature: input.maintenanceNature?.trim() || null,
+        ...({ stoksuzKaynak: input.stoksuzKaynak ?? null } as Record<string, unknown>),
         maintenanceDescription: input.maintenanceDescription?.trim() || null,
       },
     });
@@ -421,6 +423,7 @@ export async function updateSaleItem(saleItemId: string, input: AddSaleItemInput
         linkedItemId: input.linkedItemId,
         linkType: input.linkType,
         maintenanceNature: input.maintenanceNature?.trim() || null,
+        ...({ stoksuzKaynak: input.stoksuzKaynak ?? null } as Record<string, unknown>),
         maintenanceDescription: input.maintenanceDescription?.trim() || null,
       },
     });
@@ -1111,6 +1114,11 @@ export async function confirmSale(saleId: string, userId: string, role: Role, in
       deliveryWarning = `Stok teslimatı tamamlanamadı: ${pickingResult.errors.join('; ')}`;
     } else if (pickingResult.stoksuz.length) {
       deliveryWarning = `Stok düşüldü ama şubede kayıtlı stok yoktu (eksiye düştü): ${pickingResult.stoksuz.join('; ')}`;
+    }
+    // 15.12.2026 — kasadaki "Firmadan sipariş mi?" cevabı: FIRMA → sipariş edildi, MAGAZA → eksi stok sıfırla + teslim edildi
+    if (pickingResult.ok) {
+      const lensUyari = await stoksuzKaynakUygula(saleId, odooOrderId, odooCompanyId, branchCode).catch((e) => [String(e)]);
+      if (lensUyari.length) deliveryWarning = [deliveryWarning, `Lens/solüsyon: ${lensUyari.join('; ')}`].filter(Boolean).join(' | ');
     }
 
     try {

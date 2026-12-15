@@ -66,6 +66,7 @@ import ikmalRouter from './ikmal.controller';
 import { tahsilatKontrol, tahsilatiBagla } from './tahsilat-kontrol.service';
 import { bekleyenMusteriSiparisleri, girisSonrasiDagit, kalemSiparisleriniAc, sanalSiparisIdMi, siparisYenidenAc, type GirisLotBilgi } from './urun-giris-siparis.service';
 import { bagliServisIdleri } from '../warranty/servis.service';
+import { eskiLensKapat } from '../sales/lens-kapat.service';
 import { fizikiTedarikciBul, hafizayaYaz, oneriler } from './urun-giris-oneri.service';
 import {
   belgeTumSubelerde,
@@ -3352,6 +3353,17 @@ router.get('/urun-giris-formlar', async (_req: Request, res: Response) => {
     return res.status(500).json({ error: e instanceof Error ? e.message : 'Sipariş formları okunamadı' });
   }
 });
+// 15.12.2026 — 'Kime?' eski lens/solüsyon kalemlerini kapat: eksi STOKSUZ stok +envanterle 0, kalem teslim edildi. uygula=false → plan
+router.post('/urun-giris-siparisler/lens-kapat', authorize(Role.ADMIN, Role.WAREHOUSE_MANAGER), async (req: Request, res: Response) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 200) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Kalem seçilmedi' });
+    return res.json({ data: await eskiLensKapat(ids, req.body?.uygula === true, (req as any).user?.userId) });
+  } catch (e) {
+    return res.status(500).json({ error: e instanceof Error ? e.message : 'Kapatılamadı' });
+  }
+});
+
 // 19.11.2026 — yanlış ürün girişine bağlanmış siparişi yeniden aç (stok hareketine dokunmaz)
 router.post('/urun-giris-siparisler/:id/yeniden-ac', async (req: Request, res: Response) => {
   try {

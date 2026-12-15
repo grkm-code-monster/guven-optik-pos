@@ -94,6 +94,8 @@ export const AddSaleItemInput = z.object({
   frames: z.array(FrameInput).optional(),
   maintenanceNature: z.string().optional().nullable(),
   maintenanceDescription: z.string().optional().nullable(),
+  /** 15.12.2026 — stoksuz lens/solüsyon: FIRMA (firmadan sipariş edilecek) | MAGAZA (mağazada vardı, teslim edildi) */
+  stoksuzKaynak: z.enum(['FIRMA', 'MAGAZA']).optional().nullable(),
 });
 export type AddSaleItemInputType = z.infer<typeof AddSaleItemInput>;
 

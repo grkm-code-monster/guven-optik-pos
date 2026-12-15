@@ -79,6 +79,8 @@ type PickedProduct = {
   lotNo?: string | null
   name: string
   price: string
+  /** 15.12.2026 — arama sonucundaki mağaza stoğu (stoksuz lens/solüsyon sorusu için) */
+  stok?: number | null
 }
 
 function money(v?: string | number | null) {
@@ -352,6 +354,8 @@ export default function ItemsStep({
   // 18.11.2026 — "Hazır Güneş Camı" seçicisi (null = kapalı; duzenlenen = tek satır düzenleme)
   const [gunesPencere, setGunesPencere] = useState<{ duzenlenen: SaleItem | null } | null>(null)
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
+  // 15.12.2026 — stoksuz lens/solüsyon satışında "Firmadan sipariş mi?" cevabı
+  const [stoksuzKaynak, setStoksuzKaynak] = useState<'' | 'FIRMA' | 'MAGAZA'>('')
   const [pickedType, setPickedType] = useState<(typeof typeCards)[number] | null>(null)
   const [pickedKategoriId, setPickedKategoriId] = useState<number | null>(null)
   const [pickedKategoriIds, setPickedKategoriIds] = useState<number[] | null>(null)
@@ -723,7 +727,9 @@ export default function ItemsStep({
       lotNo: u.lotNo,
       name: [u.ad, u.varyant].filter(Boolean).join(' / '),
       price: String(u.fiyat ?? '0'),
+      stok: u.stok ?? null,
     }
+    setStoksuzKaynak('')
     setPickedProduct(product)
     setUnitPrice(product.price)
     setStep(4)
@@ -781,6 +787,13 @@ export default function ItemsStep({
     }
   }
 
+  const stoksuzSor =
+    !editingItem &&
+    (pickedType?.type === 'CONTACT' || pickedType?.type === 'SOLUTION') &&
+    !!pickedProduct &&
+    !pickedProduct.lotNo &&
+    (pickedProduct.stok ?? 0) <= 0
+
   function buildSavePayload(): Record<string, unknown> | null {
     if (!pickedProduct) return null
     const variantId = String(pickedProduct.odooVariantId).replace(/^odoo_/, '')
@@ -802,6 +815,7 @@ export default function ItemsStep({
     if (pickedKategoriId != null) {
       payload.odooCategoryId = pickedKategoriId
     }
+    if (stoksuzSor) payload.stoksuzKaynak = stoksuzKaynak || null
     if (pickedType?.type === 'MAINTENANCE') {
       payload.maintenanceNature = maintenanceNature.trim() || null
       payload.maintenanceDescription = maintenanceDescription.trim() || null
@@ -864,6 +878,10 @@ export default function ItemsStep({
   async function save() {
     if (!pickedProduct) return
     setError(null)
+    if (stoksuzSor && !stoksuzKaynak) {
+      setError('Bu ürün mağaza stoğunda görünmüyor: "Firmadan sipariş edilecek" ya da "Mağazada vardı, teslim edildi" seçin.')
+      return
+    }
     try {
       const payload = buildSavePayload()
       if (!payload) return
@@ -1677,6 +1695,23 @@ export default function ItemsStep({
                 <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '10px', fontWeight: 700 }}>
                   Adım 4 — Miktar / Fiyat ({pickedProduct.name})
                 </div>
+                {stoksuzSor ? (
+                  <div style={{ marginBottom: 12, padding: 10, borderRadius: 8, border: '2px solid #f59e0b', background: '#fffbeb' }}>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: '#92400e', marginBottom: 6 }}>Bu ürün mağaza stoğunda görünmüyor. Firmadan sipariş mi?</div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {([['FIRMA', 'Firmadan sipariş edilecek'], ['MAGAZA', 'Mağazada vardı, müşteriye teslim edildi']] as const).map(([k, ad]) => (
+                        <button key={k} type="button" onClick={() => setStoksuzKaynak(k)}
+                          style={{ padding: '8px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 700,
+                            border: stoksuzKaynak === k ? '2px solid #C8102E' : '1px solid #d1d5db', background: stoksuzKaynak === k ? '#fee2e2' : 'white' }}>
+                          {ad}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#6b7280', marginTop: 6 }}>
+                      Firmadan sipariş: ürün girişinde "Kime?" listesinde bu müşteriye bekler. Mağazada vardı: satış tamamlanınca teslim edildi olur, stok düzeltilir.
+                    </div>
+                  </div>
+                ) : null}
                 {pickedType?.type === 'LENS' ? (
                   <div style={{ marginBottom: 12 }}>
                     <div style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', marginBottom: 6 }}>

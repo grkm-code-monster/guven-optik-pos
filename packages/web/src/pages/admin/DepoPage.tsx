@@ -3776,6 +3776,29 @@ function UrunGirisTab() {
     }
   }
 
+  // 15.12.2026 — 90 günden eski lens/solüsyon kalemleri: önce plan gösterilir, onayla envanter girişi + teslim edildi
+  async function eskiLensKapat(ids: string[]) {
+    try {
+      const plan = (await adminApi.post('/admin/urun-giris-siparisler/lens-kapat', { ids, uygula: false })).data?.data as Array<{ urun: string; musteri: string | null; satis: string | null; durum: string; mesaj: string }>
+      const yapilacak = plan.filter((p) => p.durum === 'PLAN')
+      const atlanan = plan.filter((p) => p.durum !== 'PLAN')
+      const satirYaz = (p: { urun: string; musteri: string | null; satis: string | null; mesaj: string }) => `• ${p.musteri ?? '-'} · ${p.satis ?? '-'} · ${p.urun}\n   ${p.mesaj}`
+      const metin = [
+        yapilacak.length ? `KAPATILACAK (${yapilacak.length}) — kalem "teslim edildi" olur:\n${yapilacak.slice(0, 25).map(satirYaz).join('\n')}${yapilacak.length > 25 ? `\n… ve ${yapilacak.length - 25} kalem daha` : ''}` : 'Kapatılabilecek kalem yok.',
+        atlanan.length ? `\nATLANACAK (${atlanan.length}):\n${atlanan.slice(0, 10).map(satirYaz).join('\n')}` : '',
+      ].join('\n')
+      if (!yapilacak.length) { window.alert(metin); return }
+      if (!window.confirm(`${metin}\n\nOnaylıyor musunuz?`)) return
+      const sonuc = (await adminApi.post('/admin/urun-giris-siparisler/lens-kapat', { ids: yapilacak.map((p: any) => p.saleItemId), uygula: true })).data?.data as Array<{ durum: string; urun: string; mesaj: string }>
+      const tamam = sonuc.filter((x) => x.durum === 'TAMAM').length
+      const hata = sonuc.filter((x) => x.durum !== 'TAMAM')
+      setEslestirmeMesaj({ tip: hata.length ? 'warn' : 'ok', text: `${tamam} kalem kapatıldı (envanter girişi + teslim edildi).${hata.length ? ` Kapatılamayan ${hata.length}: ${hata.map((x) => `${x.urun}: ${x.mesaj}`).join('; ')}` : ''}` })
+      await musteriSiparisleriniYukle()
+    } catch (e: any) {
+      setEslestirmeMesaj({ tip: 'warn', text: e?.response?.data?.error ?? 'Kapatılamadı' })
+    }
+  }
+
   function tumSatirlariMusteriyeBagla(grup: SiparisAday[]) {
     const yerel = new Map(grup.map((g) => [g.id, siparisKalan(g)]))
     let baglanan = 0
@@ -5626,6 +5649,7 @@ function UrunGirisTab() {
             onTumune={tumSatirlariMusteriyeBagla}
             onYenile={() => void musteriSiparisleriniYukle()}
             onYenidenAc={(sp) => void siparisiYenidenAc(sp)}
+            onLensKapat={(ids) => void eskiLensKapat(ids)}
           />
 
           <SiparisFormuPaneli

@@ -70,6 +70,7 @@ export default function MusteriSiparisPaneli({
   onTumune,
   onYenile,
   onYenidenAc,
+  onLensKapat,
 }: {
   siparisler: SiparisAday[]
   yukleniyor: boolean
@@ -84,12 +85,16 @@ export default function MusteriSiparisPaneli({
   onYenile: () => void
   /** 19.11.2026 — yanlış girişe bağlanmış siparişi yeniden aç */
   onYenidenAc?: (s: SiparisAday) => void
+  /** 15.12.2026 — eski lens/solüsyon kalemlerini kapat (envanter girişi + teslim edildi) */
+  onLensKapat?: (ids: string[]) => void
 }) {
   const [acik, setAcik] = useState(true)
   const [ara, setAra] = useState('')
   // 14.12.2026 — 90 günden eski bekleyenler ayrı, kapalı bölümde (aramada açılır)
   const [eskiAcik, setEskiAcik] = useState(false)
   const [simdi] = useState(() => Date.now())
+  const [kapatSecili, setKapatSecili] = useState<Set<string>>(new Set())
+  const kapatilabilir = (s: SiparisAday) => !!onLensKapat && s.id.startsWith('kalem:')
 
   // 19.11.2026 — tamamı gelmiş siparişler yalnızca aramada (gri, bağlanamaz) görünür
   const bekleyenler = useMemo(() => siparisler.filter((s) => !s.geldi), [siparisler])
@@ -137,7 +142,7 @@ export default function MusteriSiparisPaneli({
           {yukleniyor ? <div style={{ fontSize: 12, color: '#6b7280' }}>Siparişler okunuyor…</div> : null}
           <div style={{ maxHeight: 300, overflowY: 'auto', backgroundColor: 'white', borderRadius: 8, border: '1px solid #ede9fe' }}>
             {(() => {
-              const satir = ({ s, firma }: { s: SiparisAday; firma: boolean }) => {
+              const satir = ({ s, firma }: { s: SiparisAday; firma: boolean }, eskiMi = false) => {
               if (s.geldi) {
                 const t = s.girisTarihi ? new Date(s.girisTarihi).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
                 return (
@@ -166,6 +171,10 @@ export default function MusteriSiparisPaneli({
               const grup = musteriGrubu(s)
               return (
                 <div key={s.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '7px 10px', borderBottom: '1px solid #f3f4f6', opacity: kalan > 0 ? 1 : 0.5 }}>
+                  {eskiMi && kapatilabilir(s) ? (
+                    <input type="checkbox" title="Kapatmak için seç" style={{ marginTop: 3 }} checked={kapatSecili.has(s.id)}
+                      onChange={(e) => setKapatSecili((x) => { const y = new Set(x); if (e.target.checked) y.add(s.id); else y.delete(s.id); return y })} />
+                  ) : null}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 12 }}>
                       <b>{s.musteriAdi}</b> · 🏪 {s.subeId ?? '—'} · {new Date(s.olusturma).toLocaleDateString('tr-TR')}
@@ -194,7 +203,7 @@ export default function MusteriSiparisPaneli({
               }
               return (
                 <>
-                  {liste.yeni.map(satir)}
+                  {liste.yeni.map((x) => satir(x))}
                   {liste.eski.length ? (
                     <div
                       style={{ padding: '7px 10px', fontSize: 12, fontWeight: 700, color: '#92400e', backgroundColor: '#fffbeb', borderBottom: '1px solid #fde68a', cursor: 'pointer' }}
@@ -203,7 +212,18 @@ export default function MusteriSiparisPaneli({
                       {eskiGoster ? '▾' : '▸'} {ESKI_GUN} günden eski bekleyenler ({liste.eski.length}) — yanlışlıkla siparişte kalmış olabilir, kontrol edin
                     </div>
                   ) : null}
-                  {eskiGoster ? liste.eski.map(satir) : null}
+                  {eskiGoster && onLensKapat && liste.eski.some((x) => kapatilabilir(x.s)) ? (
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '6px 10px', backgroundColor: '#fffbeb', borderBottom: '1px solid #fde68a', fontSize: 11 }}>
+                      <button type="button" style={btn} onClick={() => setKapatSecili(new Set(liste.eski.filter((x) => kapatilabilir(x.s)).map((x) => x.s.id)))}>Tümünü seç</button>
+                      <button type="button" style={btn} onClick={() => setKapatSecili(new Set())}>Temizle</button>
+                      <button type="button" style={{ ...btn, borderColor: '#f59e0b', color: '#92400e', opacity: kapatSecili.size ? 1 : 0.4 }} disabled={!kapatSecili.size}
+                        onClick={() => { onLensKapat([...kapatSecili]); setKapatSecili(new Set()) }}>
+                        ✔ Seçilenleri kapat ({kapatSecili.size})
+                      </button>
+                      <span style={{ color: '#6b7280' }}>Lens / solüsyon: envanter girişi + teslim edildi. Önce ne yapılacağı gösterilir.</span>
+                    </div>
+                  ) : null}
+                  {eskiGoster ? liste.eski.map((x) => satir(x, true)) : null}
                 </>
               )
             })()}
