@@ -16,6 +16,7 @@ import { olusturTransfer } from './transfer-olustur.service';
 import { createOzelSiparis, updateOzelSiparisDurum } from '../ozel-siparis/ozel-siparis.service';
 import { loadOdooCategoryPaths } from '../reports/report.service';
 import { kimeServisAdaylari, servisEtiketi, servisSiparisleriniAc } from '../warranty/servis.service';
+import { buildReceteDetay, type ReceteDetay } from '../ozel-siparis/ozel-siparis-recete.util';
 
 const CTX = { context: { active_test: false, allowed_company_ids: ODOO_ALL_COMPANY_IDS } };
 /**
@@ -43,6 +44,8 @@ export type SiparisAday = {
   recete: {
     sagSph: number | null; sagCyl: number | null; sagAks: number | null; sagAdd: number | null;
     solSph: number | null; solCyl: number | null; solAks: number | null; solAdd: number | null;
+    /** 16.12.2026 — reçetenin tamamı (Daimi / Yakın / Lens) */
+    detay?: ReceteDetay | null;
   };
   // Satılan ürünün Odoo karşılığı (varsa satır otomatik eşleşir)
   odooProductId: number | null;
@@ -253,6 +256,7 @@ export async function bekleyenMusteriSiparisleri(): Promise<SiparisAday[]> {
       recete: {
         sagSph: n(rx?.r_sph), sagCyl: n(rx?.r_cyl), sagAks: n(rx?.r_aks), sagAdd: n(rx?.r_add),
         solSph: n(rx?.l_sph), solCyl: n(rx?.l_cyl), solAks: n(rx?.l_aks), solAdd: n(rx?.l_add),
+        detay: rx ? buildReceteDetay(rx as any) : null,
       },
       odooProductId: u ? u.id : null,
       odooTmplId: u ? m2oId(u.product_tmpl_id) : null,
@@ -286,6 +290,7 @@ export async function bekleyenMusteriSiparisleri(): Promise<SiparisAday[]> {
       recete: {
         sagSph: s.sagSph, sagCyl: s.sagCyl, sagAks: s.sagAks, sagAdd: s.sagAdd,
         solSph: s.solSph, solCyl: s.solCyl, solAks: s.solAks, solAdd: s.solAdd,
+        detay: ((s as any).receteDetay as ReceteDetay | null) ?? null,
       },
       odooProductId: u ? u.id : null,
       odooTmplId: u ? m2oId(u.product_tmpl_id) : null,
@@ -312,6 +317,7 @@ export async function bekleyenMusteriSiparisleri(): Promise<SiparisAday[]> {
       recete: {
         sagSph: s.sagSph, sagCyl: s.sagCyl, sagAks: s.sagAks, sagAdd: s.sagAdd,
         solSph: s.solSph, solCyl: s.solCyl, solAks: s.solAks, solAdd: s.solAdd,
+        detay: ((s as any).receteDetay as ReceteDetay | null) ?? null,
       },
       odooProductId: null,
       odooTmplId: null,

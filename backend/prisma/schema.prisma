@@ -1214,6 +1214,7 @@ model OzelSiparis {
   solAks            Float?
   solAdd            Float?
   solPd             Float?
+  receteDetay       Json?    // 16.12.2026 — { daimi, yakin, lens } × { sag, sol } (tüm reçete, ayrı başlıklar)
   camTipi           String?  // TEK_ODAKLI | PROGRESIF | BIFOCAL
   camIndeksi        String?  // 1.50 | 1.60 | 1.67 | 1.74
   kaplama           String?  // AR | BLUE_CUT | FOTOKROMIK | SEFFAF

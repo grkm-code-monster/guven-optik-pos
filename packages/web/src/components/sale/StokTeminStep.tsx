@@ -4,7 +4,7 @@ import { searchTransferProductLots, type TransferUrun } from '../../api/transfer
 import { useAuthStore } from '../../store/auth.store'
 import { getAktifLokasyon } from '../../utils/aktifLokasyon'
 import type { LensOrderMeasurementPayload } from '../../utils/saleMeasurements'
-import { buildOzelSiparisReceteFields } from '../../utils/ozelSiparisRecete'
+import { buildOzelSiparisReceteFields, buildReceteDetay } from '../../utils/ozelSiparisRecete'
 import { BAKIM_KATEGORI_ID } from './saleKategoriTree'
 import { camOzelIslemleri, isOzelIslemItem, ozelIslemOzeti } from '../../utils/ozelIslem'
 
@@ -544,6 +544,8 @@ export default function StokTeminStep({
         satisTemsilcisi,
         miktar: saleItem?.qty ?? 1,
         ...receteFields,
+        // 16.12.2026 — reçetenin tamamı (Daimi / Yakın / Lens)
+        receteDetay: buildReceteDetay({ saleItemPrescription: saleItem?.prescription, customerPrescription: latestPrescription }) ?? undefined,
       }
 
       const olcum = lensOrderMeasurements?.find((m) => m.saleItemId === urun.saleItemId)

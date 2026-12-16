@@ -16,6 +16,7 @@ import {
   isOzelSiparisAktif,
 } from './ozel-siparis.constants'
 import { utsKosullari, veyaDomain } from '../odoo/gs1-parser.util'
+import { buildReceteDetay } from './ozel-siparis-recete.util'
 
 export async function getOzelSiparisLoglari(siparisId: string) {
   return prisma.ozelSiparisLog.findMany({
@@ -520,6 +521,7 @@ export type CreateOzelSiparisInput = {
   olusturanKullanici?: string
   olcumBilgisi?: unknown
   satisTemsilcisi?: string
+  receteDetay?: unknown
 }
 
 export type CreateOzelSiparisResult =
@@ -547,6 +549,12 @@ export async function createOzelSiparis(
     tahminiMaliyet, satisFiyati,
     notlar, tahminiGelisTarihi, olusturanKullanici, olcumBilgisi, satisTemsilcisi,
   } = input
+  // 16.12.2026 — reçetenin tamamı (Daimi/Yakın/Lens): gönderilmediyse satış kaleminin reçetesinden
+  let receteDetay: unknown = input.receteDetay && typeof input.receteDetay === 'object' ? input.receteDetay : null
+  if (!receteDetay && saleItemId) {
+    const rx = await prisma.prescription.findUnique({ where: { saleItemId: String(saleItemId) } }).catch(() => null)
+    if (rx) receteDetay = buildReceteDetay(rx as any)
+  }
 
   if (!musteriAdi?.trim() || !urunAdi?.trim() || !tip) {
     throw new Error('musteriAdi, urunAdi, tip zorunlu')
@@ -593,6 +601,7 @@ export async function createOzelSiparis(
       solAks: parseOzelSiparisReceteNum(solAks),
       solAdd: parseOzelSiparisReceteNum(solAdd),
       solPd: parseOzelSiparisReceteNum(solPd),
+      ...(receteDetay ? { receteDetay: receteDetay as any } : {}),
       camTipi,
       camIndeksi,
       kaplama,

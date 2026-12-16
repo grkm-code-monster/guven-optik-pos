@@ -21,6 +21,7 @@ import { StockQueryPanel } from '../StokSorgulaPage'
 import YeniTransfer from '../../components/transfer/YeniTransfer'
 import BekleyenTransferler from '../../components/transfer/BekleyenTransferler'
 import EtiketSablonSecici from '../../components/etiket/EtiketSablonSecici'
+import ReceteDetayBlok, { receteDetayVar } from '../../components/ozel-siparis/ReceteDetayBlok'
 import {
   otomatikSablonSec,
   uretEtiketZplTercihli,
@@ -1088,6 +1089,9 @@ function SiparislerTab() {
                 {teslimPopup.solSph && <div><strong>Sol:</strong> SPH:{teslimPopup.solSph} CYL:{teslimPopup.solCyl} AKS:{teslimPopup.solAks}</div>}
               </div>
             )}
+            {receteDetayVar(teslimPopup.receteDetay) && (
+              <div style={{ marginBottom: 16 }}><ReceteDetayBlok detay={teslimPopup.receteDetay} kompakt /></div>
+            )}
             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>Ürün nereye gidecek?</div>
             <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
               <button type="button" onClick={() => void teslimAl(teslimPopup.id, 'MUSTERI')} disabled={loading}
@@ -1249,6 +1253,12 @@ function SiparislerTab() {
                       <div><b>PD:</b> {detayPopup.solPd ?? '—'}</div>
                     </div>
                   </div>
+                  {receteDetayVar(detayPopup.receteDetay) && (
+                    <div style={{ padding: '0 14px 12px' }}>
+                      <div style={{ fontSize: 11, fontWeight: 800, color: '#6b7280', margin: '4px 0 6px' }}>TÜM REÇETE (satışta seçilen yukarıda)</div>
+                      <ReceteDetayBlok detay={detayPopup.receteDetay} />
+                    </div>
+                  )}
                   {(detayPopup.camTipi || detayPopup.camIndeksi || detayPopup.kaplama) && (
                     <div style={{ padding: '0 14px 12px', display: 'grid', gridTemplateColumns: '140px 1fr', gap: '6px 12px', fontSize: 13 }}>
                       {detayPopup.camTipi && <><div style={{ color: '#6b7280', fontWeight: 600 }}>Cam Tipi</div><div>{detayPopup.camTipi}</div></>}
@@ -1477,6 +1487,9 @@ function SiparislerTab() {
                         {s.sagSph && ` · Sağ: SPH${s.sagSph} CYL${s.sagCyl}`}
                         {s.solSph && ` · Sol: SPH${s.solSph} CYL${s.solCyl}`}
                       </div>
+                    )}
+                    {receteDetayVar(s.receteDetay) && (
+                      <div style={{ marginBottom: 2 }}><ReceteDetayBlok detay={s.receteDetay} kompakt /></div>
                     )}
                     <div style={{ display: 'flex', gap: 16, fontSize: 12, color: '#6b7280', marginTop: 4 }}>
                       {s.tedarikciAdi && <span>🏭 {s.tedarikciAdi}</span>}

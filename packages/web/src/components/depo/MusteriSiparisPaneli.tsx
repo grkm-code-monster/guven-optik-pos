@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react'
+import ReceteDetayBlok, { receteDetayVar } from '../ozel-siparis/ReceteDetayBlok'
+import type { ReceteDetay } from '../../utils/ozelSiparisRecete'
 
 /**
  * 14.11.2026 — Ürün Girişi: bekleyen müşteri siparişleri paneli.
@@ -23,6 +25,8 @@ export type SiparisAday = {
   recete: {
     sagSph: number | null; sagCyl: number | null; sagAks: number | null; sagAdd: number | null
     solSph: number | null; solCyl: number | null; solAks: number | null; solAdd: number | null
+    /** 16.12.2026 — reçetenin tamamı (Daimi / Yakın / Lens) */
+    detay?: ReceteDetay | null
   }
   odooProductId: number | null
   odooTmplId: number | null
@@ -185,7 +189,9 @@ export default function MusteriSiparisPaneli({
                       {s.urunAdi}
                       {!s.odooTmplId ? <span style={{ marginLeft: 6, color: '#b45309' }}>(Odoo karşılığı yok — ürünü elle seçin)</span> : null}
                     </div>
-                    {s.optikCam && receteOzet(s.recete) ? <div style={{ fontSize: 11, color: '#6d28d9' }}>{receteOzet(s.recete)}</div> : null}
+                    {receteDetayVar(s.recete.detay)
+                      ? <div style={{ marginTop: 2 }}><ReceteDetayBlok detay={s.recete.detay} kompakt /></div>
+                      : s.optikCam && receteOzet(s.recete) ? <div style={{ fontSize: 11, color: '#6d28d9' }}>{receteOzet(s.recete)}</div> : null}
                   </div>
                   <div style={{ textAlign: 'right', fontSize: 11, whiteSpace: 'nowrap' }}>
                     <div>kalan <b>{Math.max(0, kalan)}</b>/{s.miktar}</div>
