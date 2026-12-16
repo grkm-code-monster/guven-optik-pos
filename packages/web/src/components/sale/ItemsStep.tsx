@@ -242,30 +242,48 @@ function lensRxDisplay(v: unknown): string {
 
 function lensRxOzet(rx: any, taraf: 'r' | 'l'): string {
   return [
-    lensRxDisplay(rx?.[`lens_${taraf}_sph`]),
-    lensRxDisplay(rx?.[`lens_${taraf}_cyl`]),
+    lensRxDisplay(lensRxAlan(rx, taraf, 'sph')),
+    lensRxDisplay(lensRxAlan(rx, taraf, 'cyl')),
     lensRxDisplay(rx?.[`lens_${taraf}_bc`]),
     lensRxDisplay(rx?.[`lens_${taraf}_dia`]),
   ].join('/')
 }
 
-function lensReceteOneriFiltrele(urunler: any[], rx: any, taraf: 'r' | 'l'): any[] {
-  const sph = rxLensNum(rx?.[`lens_${taraf}_sph`])
-  const cyl = rxLensNum(rx?.[`lens_${taraf}_cyl`])
-  const bc = rxLensNum(rx?.[`lens_${taraf}_bc`])
-  const dia = rxLensNum(rx?.[`lens_${taraf}_dia`])
-  if (sph == null && cyl == null) return []
-
-  const tam: any[] = []
-  for (const u of urunler) {
-    const text = [u.ad, u.varyant].filter(Boolean).join(' ')
-    if (!textContainsLensNum(text, sph)) continue
-    if (cyl != null && cyl !== 0 && !textContainsLensNum(text, Math.abs(cyl))) continue
-    if (bc != null && !textContainsLensNum(text, bc)) continue
-    if (dia != null && !textContainsLensNum(text, dia)) continue
-    tam.push(u)
+/** 16.12.2026 — kontakt lens reçetesi: lens alanları boşsa daimi (uzak) reçete kullanılır. */
+function lensRxAlan(rx: any, taraf: 'r' | 'l', alan: 'sph' | 'cyl' | 'bc' | 'dia'): unknown {
+  const v = rx?.[`lens_${taraf}_${alan}`]
+  if (v != null && v !== '') return v
+  if (alan === 'sph' || alan === 'cyl') {
+    const lensVar = ['sph', 'cyl'].some((x) => rx?.[`lens_${taraf}_${x}`] != null && rx?.[`lens_${taraf}_${x}`] !== '')
+    if (!lensVar) return rx?.[`far_${taraf}_${alan}`]
   }
-  return tam
+  return null
+}
+function lensReceteDaimidenMi(rx: any, taraf: 'r' | 'l'): boolean {
+  return !['sph', 'cyl'].some((x) => rx?.[`lens_${taraf}_${x}`] != null && rx?.[`lens_${taraf}_${x}`] !== '')
+}
+/** Ürün adındaki 4 haneli numaralar: "-0225", "+0150", "0000" → [-2.25, 1.5, 0] (sıra korunur). */
+function adNumaralari(text: string): number[] {
+  const out: number[] = []
+  for (const m of text.matchAll(/(^|[\s(\/])([+-]?)(\d{4})(?=$|[\s)\/])/g)) out.push((m[2] === '-' ? -1 : 1) * parseInt(m[3], 10) / 100)
+  return out
+}
+/** 16.12.2026 — lens reçete eşleşmesi: SPH (ve varsa CYL) ürün adındaki 4 haneli numarayla; BC/DIA ancak adda yazılıysa aranır. */
+function lensUrunReceteUyar(u: any, sph: number | null, cyl: number | null, bc: number | null, dia: number | null): boolean {
+  const text = [u.ad, u.varyant].filter(Boolean).join(' ')
+  const nums = adNumaralari(text)
+  const esit = (a: number, b: number) => Math.abs(a - b) < 0.001
+  if (sph != null) {
+    const ok = nums.length ? esit(nums[0], sph) : textContainsLensNum(text, sph)
+    if (!ok) return false
+  }
+  if (cyl != null && cyl !== 0) {
+    const ok = nums.length > 1 ? nums.slice(1).some((n) => esit(Math.abs(n), Math.abs(cyl))) : textContainsLensNum(text, Math.abs(cyl))
+    if (!ok) return false
+  }
+  if (bc != null && /\b[78][.,]\d{1,2}\b/.test(text) && !textContainsLensNum(text, bc)) return false
+  if (dia != null && /\b1[3-5][.,]\d{1,2}\b/.test(text) && !textContainsLensNum(text, dia)) return false
+  return true
 }
 
 function buildSearchUrl(
@@ -394,6 +412,8 @@ export default function ItemsStep({
   const [oneriTabu, setOneriTabu] = useState<'oneri' | 'tumü'>('oneri')
   const [oneriTaraf, setOneriTaraf] = useState<OneriTarafKey>('uzak_r')
   const [kontaktOneriTaraf, setKontaktOneriTaraf] = useState<'r' | 'l'>('r')
+  const [lensOneriSonuc, setLensOneriSonuc] = useState<any[]>([])
+  const [lensOneriYukleniyor, setLensOneriYukleniyor] = useState(false)
   const [receteOneriSonuclari, setReceteOneriSonuclari] = useState<{ tam: TransferUrun[]; transpoze: TransferUrun[] }>({ tam: [], transpoze: [] })
   // Render sırasında sonuçları markaya göre gruplamak için hangi arama
   // teriminin ("-0200 -0200" gibi) tam/transpoze sonuçlarını ürettiğini
@@ -591,6 +611,35 @@ export default function ItemsStep({
       iptal = true
     }
   }, [modalOpen, step, pickedKategoriId, pickedKategoriIds, customerPrescription, oneriTaraf, receteOnerisiAcik])
+
+  // 16.12.2026 — Kontakt lens "Reçeteye göre öneri": arama kutusundan BAĞIMSIZ, reçetedeki SPH ile
+  // seçili lens kategorilerinde sunucudan arar (önceden yalnız o an ekranda olan arama sonuçlarını
+  // süzüyordu — arama yapılmadıysa hep "bulunamadı" çıkıyordu; ayrıca adlarda BC/DIA yazmadığı için
+  // BC/DIA girilmiş reçetelerde hiçbir ürün eşleşmiyordu).
+  const lensKategoriler = pickedKategoriIds?.length
+    ? pickedKategoriIds.filter((id) => KONTAKT_LENS_KATEGORI_IDS.includes(id))
+    : pickedKategoriId != null && KONTAKT_LENS_KATEGORI_IDS.includes(pickedKategoriId)
+      ? [pickedKategoriId]
+      : []
+  const lensKategoriAnahtar = lensKategoriler.join(',')
+  useEffect(() => {
+    if (!modalOpen || step !== 3 || !lensKategoriAnahtar || !customerPrescription) { setLensOneriSonuc([]); return }
+    const rx = customerPrescription as any
+    const sph = rxLensNum(lensRxAlan(rx, kontaktOneriTaraf, 'sph'))
+    const cyl = rxLensNum(lensRxAlan(rx, kontaktOneriTaraf, 'cyl'))
+    const bc = rxLensNum(lensRxAlan(rx, kontaktOneriTaraf, 'bc'))
+    const dia = rxLensNum(lensRxAlan(rx, kontaktOneriTaraf, 'dia'))
+    if (sph == null) { setLensOneriSonuc([]); return }
+    const terim = String(Math.round(Math.abs(sph) * 100)).padStart(4, '0')
+    const lokasyon = getAktifLokasyon()
+    let iptal = false
+    setLensOneriYukleniyor(true)
+    searchTransferProducts({ q: terim, yontem: 'ad', lokasyon, kategoriIds: lensKategoriAnahtar.split(',').map(Number), katalog: true })
+      .catch(() => [])
+      .then((rows) => { if (!iptal) setLensOneriSonuc((Array.isArray(rows) ? rows : []).filter((u) => lensUrunReceteUyar(u, sph, cyl, bc, dia))) })
+      .finally(() => { if (!iptal) setLensOneriYukleniyor(false) })
+    return () => { iptal = true }
+  }, [modalOpen, step, lensKategoriAnahtar, customerPrescription, kontaktOneriTaraf])
 
   function resetModalState() {
     kameraKapat()
@@ -1480,10 +1529,10 @@ export default function ItemsStep({
                   )
                 })() : null}
 
-                {pickedKategoriId != null && KONTAKT_LENS_KATEGORI_IDS.includes(pickedKategoriId) && customerPrescription && kontaktLensReceteVar(customerPrescription) ? (() => {
+                {lensKategoriler.length > 0 && customerPrescription && (kontaktLensReceteVar(customerPrescription) || ['r', 'l'].some((t) => lensRxAlan(customerPrescription, t as 'r' | 'l', 'sph') != null && lensRxAlan(customerPrescription, t as 'r' | 'l', 'sph') !== '')) ? (() => {
                   const rx = customerPrescription as any
                   const activeTaraf = kontaktOneriTaraf
-                  const onerilen = lensReceteOneriFiltrele(searchResults, rx, activeTaraf).map((u) => ({
+                  const onerilen = lensOneriSonuc.map((u) => ({
                     ...u,
                     _eslesme: 'tam' as const,
                   }))
@@ -1512,7 +1561,7 @@ export default function ItemsStep({
                             fontWeight: 700,
                           }}
                         >
-                          Sağ göz · {lensRxOzet(rx, 'r')}
+                          Sağ göz · {lensRxOzet(rx, 'r')}{lensReceteDaimidenMi(rx, 'r') ? ' (daimi reçeteden)' : ''}
                         </button>
                         <button
                           type="button"
@@ -1528,11 +1577,13 @@ export default function ItemsStep({
                             fontWeight: 700,
                           }}
                         >
-                          Sol göz · {lensRxOzet(rx, 'l')}
+                          Sol göz · {lensRxOzet(rx, 'l')}{lensReceteDaimidenMi(rx, 'l') ? ' (daimi reçeteden)' : ''}
                         </button>
                       </div>
-                      {onerilen.length === 0 ? (
-                        <div style={{ fontSize: 12, color: '#6b7280' }}>Reçeteye uygun stok bulunamadı — aşağıdan arama yapın.</div>
+                      {lensOneriYukleniyor ? (
+                        <div style={{ fontSize: 12, color: '#6b7280' }}>aranıyor…</div>
+                      ) : onerilen.length === 0 ? (
+                        <div style={{ fontSize: 12, color: '#6b7280' }}>Reçeteye uygun lens bulunamadı — aşağıdan arama yapın.</div>
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                           {onerilen.map((u: any) => (
