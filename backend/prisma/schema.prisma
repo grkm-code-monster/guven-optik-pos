@@ -1466,6 +1466,13 @@ model WarrantyClaim {
   eskiUrunUts         String?
   eskiUrunManuel      Boolean   @default(false) // kaydı yeni sistemde olmayan, elle yazılan ürün (stok hareketi yok)
   eskiUrunHareketleri Json?     // [{ islem, at, userAdi, odoo, uts, hata }]
+  // 16.12.2026 — garanti değişimi: firmanın gönderdiği YENİ ürün (GARANTİ deposu üzerinden, faturasız 0 TL teslim)
+  yeniUrunDurum       String?   // null | FIRMADAN_GELDI | MUSTERIYE_VERILDI
+  yeniUrunProductId   Int?
+  yeniUrunLotId       Int?
+  yeniUrunAd          String?
+  yeniUrunUts         String?
+  yeniUrunHareketleri Json?     // [{ islem, at, userAdi, odoo, uts, hata }]
 
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

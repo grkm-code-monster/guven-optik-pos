@@ -115,7 +115,7 @@ function utsKalemi(uts: string | null) {
   return { barkod: p.gtin14, seriNo: p.serial ?? null, lotNo: p.lot ?? null, adet: 1 }
 }
 
-async function utsGonder(tip: 'TUKETICIDEN_IADE' | 'VERME' | 'TUKETICIYE_VERME', branchId: string, belgeNo: string, uts: string | null, karsi: { ad?: string; kurumNo?: string | null; vkn?: string | null }): Promise<{ uts: string | null; hata: string | null }> {
+async function utsGonder(tip: 'TUKETICIDEN_IADE' | 'VERME' | 'TUKETICIYE_VERME' | 'ALMA', branchId: string, belgeNo: string, uts: string | null, karsi: { ad?: string; kurumNo?: string | null; vkn?: string | null }): Promise<{ uts: string | null; hata: string | null }> {
   const k = utsKalemi(uts)
   if (!k) return { uts: null, hata: uts ? 'ÜTS kodu çözülemedi — bildirim yapılmadı' : 'ÜTS kodu yok — bildirim yapılmadı' }
   const r = await bildirimOlusturVeGonder({ tip, branchId, belgeNo, karsiTaraf: { ad: karsi.ad, kurumNo: karsi.kurumNo ?? undefined, vkn: karsi.vkn ?? undefined } as any, hemenGonder: true, kalemler: [k] })
@@ -243,4 +243,84 @@ export async function eskiUrunIslem(user: JwtPayload, id: string, islem: EskiIsl
 /** ÜTS dış firma listesi (firmaya gönderimde seçmek için) */
 export async function utsDisFirmalar() {
   return prisma.utsDisFirma.findMany({ where: { aktif: true }, select: { id: true, ad: true, kurumNo: true, vkn: true }, orderBy: { ad: 'asc' } })
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * 16.12.2026 — Garanti değişimi: firmanın gönderdiği YENİ ürün.
+ * Kullanıcı kararları: yeni ürün SERVİS KAYDINDAN girer (GARANTİ deposuna, ÜTS alma otomatik);
+ * müşteriye FATURASIZ 0 TL teslim edilir (satış/fatura yok, kasa/ciro etkilenmez, ÜTS tüketiciye verme otomatik).
+ *  FIRMADAN_GELDI     Tedarikçiler → <şube>-GARANTI (giriş)   · ÜTS: firmadan alma (firmanın kurum no'su seçildiyse)
+ *  MUSTERIYE_VERILDI  <şube>-GARANTI → Müşteriler (çıkış)     · ÜTS: tüketiciye verme
+ * Lot takipli üründe kayda özel lot açılır: "<SRV no>-YENI" (okutulan ÜTS kodu lota yazılır).
+ * ---------------------------------------------------------------------------------------------- */
+export const YENI_ISLEMLER = ['FIRMADAN_GELDI', 'MUSTERIYE_VERILDI'] as const
+export type YeniIslem = (typeof YENI_ISLEMLER)[number]
+
+export async function yeniUrunIslem(user: JwtPayload, id: string, islem: YeniIslem, g: { productId?: number | null; uts?: string | null; disFirmaId?: string | null } = {}) {
+  if (!YENI_ISLEMLER.includes(islem)) throw new WarrantyError(400, 'İşlem geçersiz.', 'VALIDATION')
+  const c = await db.warrantyClaim.findUnique({ where: { id }, include: { customer: true } })
+  if (!c) throw new WarrantyError(404, 'Servis kaydı bulunamadı.', 'NOT_FOUND')
+  if (!merkezMi(user) && (c.branchId !== user.branchId || c.kaynak === 'ATOLYE')) throw new WarrantyError(403, 'Bu kayda erişim yetkiniz yok.', 'FORBIDDEN')
+  const durum: string | null = c.yeniUrunDurum ?? null
+  if (islem === 'FIRMADAN_GELDI' && durum !== null) throw new WarrantyError(400, 'Yeni ürün zaten girilmiş.', 'INVALID_TRANSITION')
+  if (islem === 'MUSTERIYE_VERILDI' && durum !== 'FIRMADAN_GELDI') throw new WarrantyError(400, 'Önce firmadan gelen yeni ürünü girin.', 'INVALID_TRANSITION')
+  const branch = c.branchId ? await prisma.branch.findUnique({ where: { id: c.branchId }, select: { id: true, code: true } }) : null
+  if (!branch?.code || !LOKASYON_ID_MAP[branch.code]) throw new WarrantyError(400, 'Kaydın mağazası belirlenemedi.', 'VALIDATION')
+  const gl = await garantiLokasyonu(branch.code)
+
+  const kullanici = await prisma.user.findUnique({ where: { id: user.userId }, select: { name: true } })
+  const hareketler: EskiHareket[] = Array.isArray(c.yeniUrunHareketleri) ? [...c.yeniUrunHareketleri] : []
+  const ekle = (h: { islem: string; odoo: string | null; uts: string | null; hata: string | null }) => hareketler.push({ ...(h as any), at: new Date().toISOString(), userAdi: kullanici?.name ?? null })
+
+  if (islem === 'FIRMADAN_GELDI') {
+    const productId = Number(g.productId)
+    if (!Number.isFinite(productId) || productId <= 0) throw new WarrantyError(400, 'Firmadan gelen yeni ürünü seçin (barkod / ÜTS / ad ile arayın).', 'VALIDATION')
+    const [p] = (await execute('product.product', 'read', [[productId]], { fields: ['display_name', 'tracking'], ...TUM })) as any[]
+    if (!p) throw new WarrantyError(400, 'Ürün kartı bulunamadı.', 'VALIDATION')
+    const uts = g.uts?.trim() || null
+    if (uts) {
+      const var_ = (await execute('stock.lot', 'search_read', [veyaDomain(utsKosullari(uts, '='))], { fields: ['name'], limit: 1, ...TUM })) as any[]
+      if (var_.length) throw new WarrantyError(400, `Bu ÜTS kodu sistemde zaten kayıtlı (lot ${var_[0].name}).`, 'UTS_MUKERRER')
+    }
+    let disFirma: { ad: string; kurumNo: string | null; vkn: string | null } | null = null
+    if (g.disFirmaId) {
+      const f = await prisma.utsDisFirma.findUnique({ where: { id: g.disFirmaId } })
+      if (f) disFirma = { ad: f.ad, kurumNo: f.kurumNo, vkn: f.vkn }
+    }
+    let lotId: number | null = null
+    let odooNot: string
+    try {
+      if (p.tracking !== 'none') {
+        lotId = Number(await execute('stock.lot', 'create', [{ name: `${c.claimNo}-YENI`, product_id: productId, company_id: gl.companyId, ...(uts ? { x_uts_kodu: uts } : {}) }], {}, gl.companyId))
+      }
+      odooNot = await odooHareket({ companyId: gl.companyId, kaynak: TEDARIKCILER, hedef: gl.id, tur: 'incoming', productId, lotId, ref: `${c.claimNo} garanti değişimi — firmadan yeni ürün` })
+    } catch (e) {
+      throw new WarrantyError(400, `Odoo stok hareketi yapılamadı: ${e instanceof Error ? e.message : String(e)}`, 'ODOO_HATA')
+    }
+    // stok girdi → durum hemen kaydedilir (ÜTS hatası tekrar girişe yol açmasın)
+    await db.warrantyClaim.update({ where: { id }, data: { yeniUrunDurum: 'FIRMADAN_GELDI', yeniUrunProductId: productId, yeniUrunLotId: lotId, yeniUrunAd: p.display_name, yeniUrunUts: uts, ...(disFirma && !c.supplierName ? { supplierName: disFirma.ad } : {}) } })
+    let u: { uts: string | null; hata: string | null }
+    try {
+      u = disFirma?.kurumNo || disFirma?.vkn
+        ? await utsGonder('ALMA', branch.id, `${c.claimNo}-YENI`, uts, disFirma)
+        : { uts: null, hata: 'Firmanın ÜTS kurum no’su seçilmedi — firmadan alma bildirimi yapılmadı' }
+    } catch (e) { u = { uts: null, hata: `ÜTS hatası: ${e instanceof Error ? e.message : String(e)}` } }
+    ekle({ islem, odoo: odooNot, uts: u.uts, hata: u.hata })
+    await db.warrantyClaim.update({ where: { id }, data: { yeniUrunHareketleri: hareketler } })
+    return
+  }
+
+  // MUSTERIYE_VERILDI
+  let odooNot: string
+  try {
+    odooNot = await odooHareket({ companyId: gl.companyId, kaynak: gl.id, hedef: MUSTERILER, tur: 'outgoing', productId: c.yeniUrunProductId, lotId: c.yeniUrunLotId, ref: `${c.claimNo} garanti değişimi — müşteriye teslim (faturasız)` })
+  } catch (e) {
+    throw new WarrantyError(400, `Odoo stok hareketi yapılamadı: ${e instanceof Error ? e.message : String(e)}`, 'ODOO_HATA')
+  }
+  await db.warrantyClaim.update({ where: { id }, data: { yeniUrunDurum: 'MUSTERIYE_VERILDI' } })
+  let u: { uts: string | null; hata: string | null }
+  try { u = await utsGonder('TUKETICIYE_VERME', branch.id, `${c.claimNo}-TESLIM`, c.yeniUrunUts, { ad: c.customer?.name }) }
+  catch (e) { u = { uts: null, hata: `ÜTS hatası: ${e instanceof Error ? e.message : String(e)}` } }
+  ekle({ islem, odoo: odooNot, uts: u.uts, hata: u.hata })
+  await db.warrantyClaim.update({ where: { id }, data: { yeniUrunHareketleri: hareketler } })
 }

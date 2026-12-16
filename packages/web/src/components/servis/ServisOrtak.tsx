@@ -45,6 +45,7 @@ export type ServisSatir = {
   yeniSatis: SatisOzet | null
   kaynak: string | null
   eskiUrun: { durum: string | null; ad: string | null; uts: string | null; manuel: boolean; secili: boolean; hareketler: Array<{ islem: string; at: string; userAdi: string | null; odoo: string | null; uts: string | null; hata: string | null }> }
+  yeniUrun?: { durum: string | null; ad: string | null; uts: string | null; hareketler: Array<{ islem: string; at: string; userAdi: string | null; odoo: string | null; uts: string | null; hata: string | null }> }
 }
 export type SatisOzet = { id: string; referansNo: string | null; netTotal: number; tarih: string }
 export const tl = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺')
@@ -209,6 +210,9 @@ export function ServisDetay({ api, kayit, merkez, onDegisti, onKapat }: {
       ) : null}
       {kayit.tur === 'ARIZA' && kayit.kaynak !== 'ATOLYE' && kayit.eskiUrun ? (
         <EskiUrunBolumu api={api} kayit={kayit} kapali={kapali && !merkez} onDegisti={onDegisti} />
+      ) : null}
+      {kayit.tur === 'ARIZA' && kayit.kaynak !== 'ATOLYE' && kayit.yeniUrun ? (
+        <YeniUrunBolumu api={api} kayit={kayit} kapali={kapali && !merkez} onDegisti={onDegisti} />
       ) : null}
       {merkez || kayit.firmaCevabi || CAM_TURLERI.includes(kayit.tur) ? (
         <FirmaSonucBolumu api={api} kayit={kayit} merkez={merkez} kapali={kapali} onDegisti={onDegisti} />
@@ -509,6 +513,101 @@ function EskiUrunBolumu({ api, kayit, kapali, onDegisti }: { api: AxiosInstance;
           {e.hareketler.map((h, i) => (
             <div key={i} style={{ padding: '2px 0', borderBottom: '1px solid #f3f4f6' }}>
               {trTarih(h.at)} · <b>{ESKI_ISLEM_AD[h.islem] ?? h.islem}</b>{h.userAdi ? ` · ${h.userAdi}` : ''}{h.odoo ? ` · Odoo: ${h.odoo}` : ''}{h.uts ? ` · ${h.uts}` : ''}
+              {h.hata ? <div style={{ color: '#991b1b', fontWeight: 700 }}>⚠ {h.hata}</div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {hata ? <div style={{ color: '#991b1b', fontSize: 12, marginTop: 6 }}>{hata}</div> : null}
+    </div>
+  )
+}
+
+const YENI_ISLEM_AD: Record<string, string> = {
+  FIRMADAN_GELDI: 'Firmadan yeni ürün geldi (GARANTİ deposuna)',
+  MUSTERIYE_VERILDI: 'Yeni ürün müşteriye teslim edildi (faturasız, 0 TL)',
+}
+
+/** 16.12.2026 — Garanti değişimi: firmanın gönderdiği yeni ürün → GARANTİ deposu → müşteriye faturasız teslim */
+function YeniUrunBolumu({ api, kayit, kapali, onDegisti }: { api: AxiosInstance; kayit: ServisSatir; kapali: boolean; onDegisti: (k: ServisSatir) => void }) {
+  const y = kayit.yeniUrun!
+  const [q, setQ] = useState('')
+  const [sonuc, setSonuc] = useState<Array<{ productId: number; ad: string; barkod: string | null; lotId: number | null; lotAdi: string | null; uts: string | null }> | null>(null)
+  const [secili, setSecili] = useState<{ productId: number; ad: string } | null>(null)
+  const [uts, setUts] = useState('')
+  const [firmalar, setFirmalar] = useState<Array<{ id: string; ad: string; kurumNo: string | null }> | null>(null)
+  const [firmaId, setFirmaId] = useState('')
+  const [hata, setHata] = useState<string | null>(null)
+  const [mesgul, setMesgul] = useState(false)
+
+  async function calis(fn: () => Promise<{ data: ServisSatir }>) {
+    setHata(null); setMesgul(true)
+    try { const r = await fn(); onDegisti(r.data) } catch (x: any) { setHata(x?.response?.data?.message ?? 'İşlem yapılamadı') } finally { setMesgul(false) }
+  }
+  async function ara() {
+    setHata(null)
+    try {
+      const r = await api.get('/servis/eski-urun-ara', { params: { q } })
+      setSonuc(r.data)
+      if (!firmalar) { try { const f = await api.get('/servis/uts-firmalar'); setFirmalar(f.data) } catch { setFirmalar([]) } }
+    } catch (x: any) { setHata(x?.response?.data?.message ?? 'Aranamadı') }
+  }
+
+  return (
+    <div style={{ background: '#f0fdf4', borderRadius: 8, padding: 10, marginBottom: 10 }}>
+      <div style={etiket}>Garanti değişimi — firmanın gönderdiği yeni ürün</div>
+      {y.ad ? (
+        <div style={{ fontSize: 13, marginBottom: 6 }}>
+          <b>{y.ad}</b>
+          {y.uts ? <div style={{ fontSize: 11, color: '#6b7280' }}>ÜTS: {y.uts}</div> : <div style={{ fontSize: 11, color: '#92400e' }}>ÜTS kodu yok — ÜTS bildirimi yapılamaz</div>}
+        </div>
+      ) : null}
+      <div style={{ fontSize: 12, marginBottom: 6 }}>Durum: <b>{y.durum ? YENI_ISLEM_AD[y.durum] ?? y.durum : 'Firmadan bekleniyor'}</b></div>
+      {!kapali && !y.durum ? (
+        <div style={{ marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 4 }}>Firmadan gelen ürünü okutun / arayın; ÜTS karekodunu da okutun. Ürün mağazanın GARANTİ deposuna girer (satış stoğunda görünmez).</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <input style={{ ...giris, maxWidth: 320 }} placeholder="Barkod, ÜTS karekodu ya da ürün adı" value={q} onChange={(x) => setQ(x.target.value)} onKeyDown={(x) => { if (x.key === 'Enter') void ara() }} />
+            <button type="button" style={dugme} onClick={() => void ara()}>Ara</button>
+          </div>
+          {sonuc ? (
+            <div style={{ marginTop: 6 }}>
+              {sonuc.length ? sonuc.map((u) => (
+                <button key={`${u.productId}-${u.lotId ?? ''}`} type="button"
+                  style={{ ...dugme, margin: '0 6px 6px 0', fontWeight: secili?.productId === u.productId ? 800 : 500, textAlign: 'left', borderColor: secili?.productId === u.productId ? '#16a34a' : undefined }}
+                  onClick={() => { setSecili({ productId: u.productId, ad: u.ad }); if (u.uts && !uts) setUts(u.uts) }}>
+                  {u.ad}{u.barkod ? ` · ${u.barkod}` : ''}
+                </button>
+              )) : <span style={{ fontSize: 12, color: '#6b7280' }}>Bulunamadı — ürünün kartı yoksa önce ürün kartını açtırın.</span>}
+            </div>
+          ) : null}
+          {secili ? (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
+              <span style={{ fontSize: 12 }}>Seçilen: <b>{secili.ad}</b></span>
+              <input style={{ ...giris, width: 300 }} placeholder="Yeni ürünün ÜTS karekodu (okutun)" value={uts} onChange={(x) => setUts(x.target.value)} />
+              <select style={{ ...giris, maxWidth: 260 }} value={firmaId} onChange={(x) => setFirmaId(x.target.value)}>
+                <option value="">ÜTS firması seçin (yoksa ÜTS alma bildirimi yapılmaz)</option>
+                {(firmalar ?? []).map((f) => <option key={f.id} value={f.id}>{f.ad}{f.kurumNo ? ` · ${f.kurumNo}` : ''}</option>)}
+              </select>
+              <button type="button" style={anaDugme} disabled={mesgul}
+                onClick={() => { if (window.confirm(`${secili.ad}\n\nFirmadan gelen yeni ürün GARANTİ deposuna girilsin mi? (ÜTS alma bildirimi otomatik)`)) void calis(() => api.post(`/servis/${kayit.id}/yeni-urun/FIRMADAN_GELDI`, { productId: secili.productId, uts: uts.trim() || null, disFirmaId: firmaId || null })) }}>
+                Firmadan geldi — girişi yap
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {!kapali && y.durum === 'FIRMADAN_GELDI' ? (
+        <button type="button" style={anaDugme} disabled={mesgul}
+          onClick={() => { if (window.confirm('Yeni ürün müşteriye teslim edilsin mi?\n\nFaturasız, 0 TL: satış/fatura oluşmaz, kasa etkilenmez. GARANTİ deposundan düşer, ÜTS tüketiciye verme otomatik.')) void calis(() => api.post(`/servis/${kayit.id}/yeni-urun/MUSTERIYE_VERILDI`, {})) }}>
+          Müşteriye teslim et (faturasız, 0 TL)
+        </button>
+      ) : null}
+      {y.hareketler.length ? (
+        <div style={{ fontSize: 11, marginTop: 6 }}>
+          {y.hareketler.map((h, i) => (
+            <div key={i} style={{ padding: '2px 0', borderBottom: '1px solid #f3f4f6' }}>
+              {trTarih(h.at)} · <b>{YENI_ISLEM_AD[h.islem] ?? h.islem}</b>{h.userAdi ? ` · ${h.userAdi}` : ''}{h.odoo ? ` · Odoo: ${h.odoo}` : ''}{h.uts ? ` · ${h.uts}` : ''}
               {h.hata ? <div style={{ color: '#991b1b', fontWeight: 700 }}>⚠ {h.hata}</div> : null}
             </div>
           ))}
