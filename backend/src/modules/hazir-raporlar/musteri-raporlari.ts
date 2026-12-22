@@ -9,7 +9,8 @@ export function acikHesapDurumu(pays: { paymentType: string; grossAmount: unknow
   const toplam = acik.reduce((a, p) => a + sayi(p.grossAmount), 0);
   if (!toplam) return { toplam: 0, odenen: 0, kalan: 0, sonOdeme: null as Date | null, ilk: null as Date | null };
   const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
-  const sonra = pays.filter((p) => p.paymentType !== 'OPEN_ACCOUNT' && p.createdAt.getTime() > ilk);
+  // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
+  const sonra = pays.filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk);
   const odenen = sonra.reduce((a, p) => a + sayi(p.grossAmount), 0);
   const sonOdeme = sonra.length ? new Date(Math.max(...sonra.map((p) => p.createdAt.getTime()))) : null;
   return { toplam, odenen, kalan: Math.max(0, yuvarla(toplam - odenen)), sonOdeme, ilk: new Date(ilk) };

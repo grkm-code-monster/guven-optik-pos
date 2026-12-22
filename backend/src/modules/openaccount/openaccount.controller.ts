@@ -34,6 +34,10 @@ function normalizePaymentType(raw: string): PaymentType {
   return t as PaymentType;
 }
 
+// 22.12.2026 — açık hesabı sadece tahsilat türleri kapatır (nakit/kart/havale/ciro düzeltme). SGK/Vakıf/E-ticaret satışın kendi ödemesidir;
+  // aynı saniyede ms farkla açık hesaptan sonra yazılınca borçtan düşülüyordu (ör. 500 TL borç 371,82 görünüyordu).
+const TAHSILAT_TURLERI: PaymentType[] = [PaymentType.CASH, PaymentType.CARD, PaymentType.TRANSFER, PaymentType.CIRO_DUZELTME];
+
 function saleBalances(
   payments: { paymentType: PaymentType; grossAmount: Prisma.Decimal; createdAt: Date }[],
 ) {
@@ -54,7 +58,7 @@ function saleBalances(
   const closedAmount = payments
     .filter(
       (p) =>
-        p.paymentType !== PaymentType.OPEN_ACCOUNT &&
+        TAHSILAT_TURLERI.includes(p.paymentType) &&
         p.createdAt > firstOpenDate,
     )
     .reduce((acc, p) => acc + Number(p.grossAmount), 0);

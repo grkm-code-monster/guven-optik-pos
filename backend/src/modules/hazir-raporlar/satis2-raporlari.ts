@@ -258,7 +258,8 @@ function acikKalan(pays: { paymentType: string; grossAmount: unknown; createdAt:
   const toplam = acik.reduce((a, p) => a + sayi(p.grossAmount), 0);
   if (!toplam) return 0;
   const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
-  const kapanan = pays.filter((p) => p.paymentType !== 'OPEN_ACCOUNT' && p.createdAt.getTime() > ilk).reduce((a, p) => a + sayi(p.grossAmount), 0);
+  // 22.12.2026 — sadece tahsilat türleri borcu kapatır
+  const kapanan = pays.filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk).reduce((a, p) => a + sayi(p.grossAmount), 0);
   return Math.max(0, toplam - kapanan);
 }
 

@@ -1468,7 +1468,8 @@ export async function getSales(branchId: string | null, filters?: any) {
     if (!toplam) return 0;
     const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
     const kapanan = pays
-      .filter((p) => p.paymentType !== 'OPEN_ACCOUNT' && p.createdAt.getTime() > ilk)
+      // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
+      .filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk)
       .reduce((a, p) => a + Number(p.grossAmount), 0);
     return Math.max(0, Math.round((toplam - kapanan) * 100) / 100);
   }

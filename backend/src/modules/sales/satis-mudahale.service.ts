@@ -208,7 +208,7 @@ async function odemePlanla(saleId: string, paymentId: string, yeniler: YeniOdeme
   if (Math.abs(toplam - eskiTutar) > 0.005) engeller.push(`Yeni ödemelerin toplamı (${tl(toplam)}) eski ödemeye (${tl(eskiTutar)}) eşit olmalı — satış toplamı değişmez.`);
 
   if (pay.paymentType === PaymentType.OPEN_ACCOUNT) {
-    const sonradan = sale.payments.filter((x) => x.id !== pay.id && x.paymentType !== PaymentType.OPEN_ACCOUNT && x.createdAt.getTime() > pay.createdAt.getTime());
+    const sonradan = sale.payments.filter((x) => x.id !== pay.id && ([PaymentType.CASH, PaymentType.CARD, PaymentType.TRANSFER, PaymentType.CIRO_DUZELTME] as PaymentType[]).includes(x.paymentType) && x.createdAt.getTime() > pay.createdAt.getTime()); // 22.12.2026 — sadece tahsilatlar
     if (sonradan.length) engeller.push(`Bu açık hesaba sonradan ${sonradan.length} tahsilat girilmiş (${sonradan.map((x) => `${TUR_AD[x.paymentType]} ${tl(Number(x.grossAmount))}`).join(', ')}) — çift ödeme olmaması için önce o tahsilatları düzeltin.`);
   }
   const tahsilatSube = pay.tahsilatBranchId ?? sale.branchId;

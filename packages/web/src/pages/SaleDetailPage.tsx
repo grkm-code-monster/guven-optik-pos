@@ -186,7 +186,8 @@ function openAccountRemaining(payments: any[]) {
   const closedAmount = payments
     .filter(
       (p) =>
-        p.paymentType !== 'OPEN_ACCOUNT' &&
+        // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
+        ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) &&
         new Date(p.createdAt).getTime() > firstOpenDate.getTime(),
     )
     .reduce((acc, p) => acc + Number(p.grossAmount), 0)
