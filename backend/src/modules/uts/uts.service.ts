@@ -499,11 +499,110 @@ export async function transferUtsBildirimGonder(opts: {
     return { basarili: true, bildirimId: sonuc.bildirimId, mesaj: `${opts.tip} gönderildi` };
   }
 
+  // 23.12.2026 — "ALMA yok" (UTS-H002) reddedilen kalemler gece eşitleme bekleme listesine yazılır
+  if (opts.tip === 'VERME') {
+    try {
+      await transferH002KalemleriniBeklet({
+        bildirimId: sonuc.bildirimId,
+        transferRef: opts.transferRef,
+        kaynakSube: opts.subeKodu,
+        hedefSube: opts.karsiSubeKodu,
+        kalemler: opts.kalemler,
+      });
+    } catch (err) {
+      console.warn('[UTS eşitleme] bekleme listesine yazılamadı:', err instanceof Error ? err.message : err);
+    }
+  }
+
   return {
     basarili: false,
     bildirimId: sonuc.bildirimId,
     mesaj: sonuc.hata ?? 'UTS bildirimi gönderilemedi',
   };
+}
+
+/** Yeni Prisma modelleri (gece eşitleme) — tipli istemci üretilene kadar gevşek erişim */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const esitlemeDb = prisma as unknown as { utsEsitlemeBekleyen: any; utsEsitlemeCalisma: any };
+
+export type EsitlemeEkleInput = {
+  transferRef?: string | null;
+  lotId?: number | null;
+  lotAdi?: string | null;
+  utsKodu: string;
+  uno: string;
+  seriNo?: string | null;
+  lotNo?: string | null;
+  kaynakSube?: string | null;
+  hedefSube?: string | null;
+  neden?: string | null;
+};
+
+/** Gece eşitleme bekleme listesine ekler (aynı lot+kimlik zaten BEKLIYOR ise tekrar eklemez). */
+export async function utsEsitlemeListesineEkle(items: EsitlemeEkleInput[]): Promise<number> {
+  let eklenen = 0;
+  for (const it of items) {
+    const var_ = await esitlemeDb.utsEsitlemeBekleyen.findFirst({
+      where: {
+        uno: it.uno,
+        seriNo: it.seriNo ?? null,
+        lotNo: it.lotNo ?? null,
+        lotId: it.lotId ?? null,
+        durum: { in: ['BEKLIYOR', 'COZULEMEDI'] },
+      },
+    });
+    if (var_) continue;
+    await esitlemeDb.utsEsitlemeBekleyen.create({
+      data: {
+        transferRef: it.transferRef ?? null,
+        lotId: it.lotId ?? null,
+        lotAdi: it.lotAdi ?? null,
+        utsKodu: it.utsKodu,
+        uno: it.uno,
+        seriNo: it.seriNo ?? null,
+        lotNo: it.lotNo ?? null,
+        kaynakSube: it.kaynakSube ?? null,
+        hedefSube: it.hedefSube ?? null,
+        neden: it.neden ?? 'UTS-H002 ALMA yok',
+      },
+    });
+    eklenen++;
+  }
+  return eklenen;
+}
+
+async function transferH002KalemleriniBeklet(opts: {
+  bildirimId: string;
+  transferRef: string;
+  kaynakSube: string;
+  hedefSube: string;
+  kalemler: TransferUtsKaynakKalem[];
+}): Promise<void> {
+  const b = await prisma.utsBildirim.findUnique({ where: { id: opts.bildirimId } });
+  const ks = (b?.payload as { kalemSonuc?: Array<{ barkod: string; seriNo: string | null; lotNo: string | null; hata: string | null }> } | null)?.kalemSonuc;
+  if (!Array.isArray(ks)) return;
+  const h002 = ks.filter((k) => k.hata && /UTS-H002|ALMA \(mal kabul\)/.test(k.hata));
+  if (!h002.length) return;
+  const items: EsitlemeEkleInput[] = [];
+  for (const k of opts.kalemler) {
+    const ham = k.utsKodu?.trim();
+    if (!ham) continue;
+    const c = await utsKarekodCoz(ham);
+    if (!c) continue;
+    const eslesen = h002.find((h) => h.barkod === c.uno && (h.seriNo ?? null) === c.seriNo && (h.lotNo ?? null) === c.lotNo);
+    if (!eslesen) continue;
+    items.push({
+      transferRef: opts.transferRef,
+      lotId: k.lotId ?? null,
+      utsKodu: ham,
+      uno: c.uno,
+      seriNo: c.seriNo,
+      lotNo: c.lotNo,
+      kaynakSube: opts.kaynakSube,
+      hedefSube: opts.hedefSube,
+    });
+  }
+  await utsEsitlemeListesineEkle(items);
 }
 
 function utsBaseUrl(ortam: string): string {

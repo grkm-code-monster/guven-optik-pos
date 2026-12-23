@@ -2053,3 +2053,38 @@ model TedarikciUrunEslesme {
   @@unique([tedarikciKey, urunKey])
   @@index([tedarikciKey])
 }
+
+/// 23.12.2026 — UTS gece eşitleme bekleme listesi: UTS'de "ALMA yok" (UTS-H002) diye reddedilen
+/// transfer kalemleri. Her gece 23:00'te UTS'deki sahibi bulunup fiziksel yerine devredilir.
+model UtsEsitlemeBekleyen {
+  id          String    @id @default(cuid())
+  transferRef String?
+  lotId       Int?
+  lotAdi      String?
+  utsKodu     String
+  uno         String
+  seriNo      String?
+  lotNo       String?
+  kaynakSube  String?
+  hedefSube   String?
+  neden       String?
+  durum       String    @default("BEKLIYOR") // BEKLIYOR | TAMAM | SATILDI_TAMAM | COZULEMEDI | IPTAL
+  deneme      Int       @default(0)
+  sonHata     String?
+  sonDeneme   DateTime?
+  cozum       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([durum])
+}
+
+/// 23.12.2026 — UTS gece eşitleme çalışma kayıtları (UTS Yönetimi > Gece Eşitleme raporu)
+model UtsEsitlemeCalisma {
+  id         String    @id @default(cuid())
+  tetikleyen String
+  baslangic  DateTime  @default(now())
+  bitis      DateTime?
+  ozet       Json
+  satirlar   Json
+}

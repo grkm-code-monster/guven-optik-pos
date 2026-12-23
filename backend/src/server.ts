@@ -9,6 +9,7 @@ import { startDovizKuruCron } from './modules/admin/doviz-kuru.cron';
 import { startEticaretSiparisCron } from './modules/eticaret/eticaret-siparis.cron';
 import { startUtsBekleyenGirisCron } from './modules/uts/uts-giris.cron';
 import { startStokluArsivGeceCron } from './modules/admin/stoklu-arsiv-koruma.service';
+import { startUtsGeceEsitlemeCron } from './modules/uts/uts-esitleme.service';
 
 const port = Number(process.env.PORT) || 3000;
 const app = createApp();
@@ -55,3 +56,4 @@ startDovizKuruCron();
 startEticaretSiparisCron();
 startUtsBekleyenGirisCron();
 startStokluArsivGeceCron();
+startUtsGeceEsitlemeCron();

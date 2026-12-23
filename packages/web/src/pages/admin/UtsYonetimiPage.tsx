@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { adminApi } from './AdminLayout'
+import UtsEsitlemeSekmesi from './UtsEsitlemeSekmesi'
 import {
   formatGs1FromUtsFields,
   isGs1DataMatrix,
@@ -10,7 +11,7 @@ import {
 } from '../../utils/parseGs1DataMatrix'
 import { setUtsUrunGirisBridge } from '../../utils/utsUrunGirisBridge'
 
-type Sekme = 'subeler' | 'firmalar' | 'bildirim' | 'kuyruk' | 'bekleyen-alma'
+type Sekme = 'subeler' | 'firmalar' | 'bildirim' | 'kuyruk' | 'bekleyen-alma' | 'esitleme'
 
 type BranchRow = {
   id: string
@@ -838,12 +839,15 @@ export default function UtsYonetimiPage() {
           ['bildirim', 'Bildirim Oluştur'],
           ['bekleyen-alma', 'Bekleyen Alma Bildirimleri'],
           ['kuyruk', 'Bildirim Kuyruğu'],
+          ['esitleme', 'Gece Eşitleme Raporu'],
         ] as const).map(([id, label]) => (
           <button key={id} type="button" onClick={() => setSekme(id)} style={sekmeBtn(sekme === id)}>
             {label}
           </button>
         ))}
       </div>
+
+      {sekme === 'esitleme' ? <UtsEsitlemeSekmesi /> : null}
 
       {sekme === 'subeler' ? (
         <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 20 }}>

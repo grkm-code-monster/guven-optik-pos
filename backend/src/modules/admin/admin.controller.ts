@@ -1,4 +1,6 @@
 import bcrypt from 'bcryptjs';
+import { utsEsitlemeRapor, utsGeceEsitlemeCalistir } from '../uts/uts-esitleme.service';
+import { esitlemeDb } from '../uts/uts.service';
 import crypto from 'crypto';
 import axios from 'axios';
 import { Prisma, Role, SaleStatus, ShiftStatus, SyncStatus } from '@prisma/client';
@@ -7724,6 +7726,33 @@ router.patch('/fiyat-degisiklikleri/okundu-tumu', async (req: Request, res: Resp
 });
 
 // ── UTS YÖNETİMİ ─────────────────────────────────────────────────
+// 23.12.2026 — UTS gece eşitleme raporu (UTS Yönetimi > Gece Eşitleme)
+router.get('/uts/esitleme', async (_req, res, next) => {
+  try {
+    return res.json({ success: true, data: await utsEsitlemeRapor() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/uts/esitleme/calistir', authorize(Role.ADMIN), async (_req, res, next) => {
+  try {
+    void utsGeceEsitlemeCalistir('ELLE').catch((e) => console.error('[UtsGeceEsitleme] elle:', e?.message ?? e));
+    return res.json({ success: true, mesaj: 'Eşitleme başlatıldı — birkaç dakika sonra raporu yenileyin' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/uts/esitleme/:id/iptal', authorize(Role.ADMIN), async (req, res, next) => {
+  try {
+    await esitlemeDb.utsEsitlemeBekleyen.update({ where: { id: req.params.id }, data: { durum: 'IPTAL' } });
+    return res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/uts/subeler', async (req, res, next) => {
   try {
     const branches = await prisma.branch.findMany({
