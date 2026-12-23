@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma';
 import { getSupplierInfo } from '../efatura/uyumsoft-efatura.service';
 import { execute } from '../odoo/odoo.service';
-import { isUtsSeriLotEksik, utsAlanUzunlukHatasi } from '../odoo/gs1-parser.util';
+import { isUtsSeriLotEksik, normalizeGs1Raw, parseGs1DataMatrix, utsAlanUzunlukHatasi } from '../odoo/gs1-parser.util';
 import { getUtsKurumNo } from './uts-kurum.service';
 
 export type UtsBildirimTip =
@@ -353,48 +353,71 @@ type TransferUtsKaynakKalem = {
   miktar?: number;
 };
 
+/**
+ * 23.12.2026 — Transfer UTS bildirimi için karekoddan TİTCK alanlarını çözer.
+ * ÖNCEDEN: UNO olarak karekodun tamamı, SNO olarak bizim Odoo lot adımız (GRS-…) gidiyordu →
+ * UTS "Tekil Ürün bulunamadı" / "Seri 20 karakterden uzun" ile reddediyordu (hiç başarılı olmadı).
+ * ŞİMDİ: UNO = GTIN-14, LNO/SNO = karekodun KENDİ lot/seri bilgisi. Bizim lot adımız asla gönderilmez.
+ * Ayraçsız karekodlarda (ör. cam: 01…17…10R32012128) lot/seri sınırı belirsiz olabildiği için önce
+ * UTS'den daha önce ALMA ile kabul edilmiş kayıtlarda (doğru LNO/SNO) eşleşme aranır.
+ */
+export async function utsKarekodCoz(ham: string): Promise<{ uno: string; lotNo: string | null; seriNo: string | null; kaynak: string } | null> {
+  const raw = normalizeGs1Raw(ham);
+  const m = raw.match(/^01(\d{14})/);
+  if (!m) return null;
+  const uno = m[1];
+  const gs1 = parseGs1DataMatrix(ham);
+
+  // 1) Daha önce UTS'ye ALMA ile kabul edilmiş kayıtlar (TİTCK'in kendi lot/seri yazımı)
+  const unoVaryant = [...new Set([uno, uno.replace(/^0+/, ''), gs1?.gtin13 ?? ''].filter(Boolean))];
+  const adaylar = await prisma.utsBildirimKalem.findMany({
+    where: { barkod: { in: unoVaryant }, bildirim: { tip: 'ALMA', durum: 'GONDERILDI' } },
+    select: { lotNo: true, seriNo: true },
+    take: 2000,
+  });
+  const uyan = adaylar
+    .filter((a) => (a.lotNo || a.seriNo)
+      && (!a.lotNo || raw.includes(`10${a.lotNo}`))
+      && (!a.seriNo || raw.includes(`21${a.seriNo}`)))
+    .sort((a, b) => ((b.lotNo ?? '').length + (b.seriNo ?? '').length) - ((a.lotNo ?? '').length + (a.seriNo ?? '').length));
+  if (uyan.length) return { uno, lotNo: uyan[0].lotNo ?? null, seriNo: uyan[0].seriNo ?? null, kaynak: 'UTS_KABUL' };
+
+  // 2) Ayraçsız ve 01 + (11/17 tarihleri) + 10 ile biten yazım → lot satır sonuna kadar (camlarda böyle)
+  if (!raw.includes('\x1d')) {
+    const r = raw.slice(16).match(/^(?:(?:11|17)\d{6})+10(.{1,20})$/);
+    if (r) return { uno, lotNo: r[1], seriNo: null, kaynak: 'KAREKOD' };
+  }
+
+  // 3) Genel GS1 çözümleyici
+  if (!gs1 || (!gs1.lot && !gs1.serial)) return null;
+  return { uno, lotNo: gs1.lot ?? null, seriNo: gs1.serial ?? null, kaynak: 'KAREKOD' };
+}
+
 export async function transferKalemlerdenUtsKalemler(
   kalemler: TransferUtsKaynakKalem[],
-  odooCompanyId: number,
+  _odooCompanyId: number,
 ): Promise<UtsKalemInput[]> {
   const result: UtsKalemInput[] = [];
 
   for (const k of kalemler) {
-    const barkod = k.utsKodu?.trim();
-    if (!barkod) continue;
+    const ham = k.utsKodu?.trim();
+    if (!ham) continue;
 
-    let lotNo: string | undefined = k.utsFirmaKodu?.trim() || undefined;
-    let seriNo: string | undefined;
-
-    if (k.lotId) {
-      try {
-        const lots = await execute(
-          'stock.lot',
-          'read',
-          [[k.lotId]],
-          { fields: ['name', 'ref'] },
-          odooCompanyId,
-        ) as Array<{ name?: string; ref?: string | false }>;
-        const lot = lots[0];
-        if (lot?.name) {
-          lotNo = lotNo ?? lot.name;
-          seriNo = lot.name;
-        }
-        if (!lotNo && lot?.ref) lotNo = String(lot.ref);
-      } catch {
-        // lot okunamazsa sadece barkod ile devam
-      }
+    const cozum = await utsKarekodCoz(ham);
+    if (!cozum) {
+      console.warn(`[UTS transfer] Karekod çözülemedi, atlandı: ${ham}`);
+      continue;
     }
 
     const kalem: UtsKalemInput = {
-      barkod,
-      lotNo: lotNo ?? null,
-      seriNo: seriNo ?? lotNo ?? null,
+      barkod: cozum.uno,
+      lotNo: cozum.lotNo,
+      seriNo: cozum.seriNo,
       adet: k.miktar && k.miktar > 0 ? Math.round(k.miktar) : 1,
     };
 
     if (isUtsSeriLotEksik(kalem.seriNo, kalem.lotNo)) {
-      console.warn(`[UTS transfer] Seri ve lot ikisi de boş, atlandı: barkod=${barkod}`);
+      console.warn(`[UTS transfer] Seri ve lot ikisi de boş, atlandı: ${ham}`);
       continue;
     }
 

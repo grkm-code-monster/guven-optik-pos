@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/authenticate';
 import {
   allocateNextFaturaNo,
   eFaturaGonder,
+  faturaSirasiKilidi,
   faturaNoUret,
   mukellefiyetSorgula,
   processFaturaKuyruk,
@@ -49,6 +50,7 @@ router.post('/gonder', async (req: Request, res: Response, next: NextFunction) =
     const branch = await prisma.branch.findUnique({ where: { id: satis.branchId } });
     const branchCode = branch?.code ?? 'GVN1';
 
+    const sonuc = await faturaSirasiKilidi(branchCode, async () => {
     let faturaNo = manuelNo as string | undefined;
     if (!faturaNo) {
       faturaNo = await allocateNextFaturaNo(branchCode);
@@ -77,6 +79,8 @@ router.post('/gonder', async (req: Request, res: Response, next: NextFunction) =
         data: { eFaturaId: fatura.id, eFaturaDurum: 'GONDERILDI' },
       });
     }
+    return sonuc;
+    });
 
     return res.json(sonuc);
   } catch (err) {

@@ -757,6 +757,28 @@ export async function allocateNextFaturaNo(branchCode: string): Promise<string> 
   return faturaNoUret(code, maxSira + 1);
 }
 
+/**
+ * 23.12.2026 — Fatura numarası yarışı: iki işlem (ör. birkaç saniye arayla iki transfer) aynı anda
+ * allocateNextFaturaNo çağırınca ikisi de aynı numarayı alıyor, biri Uyumsoft'ta 11603 ile reddediliyordu.
+ * Aynı seri (şube öneki) için "numara al → gönder → kaydet" artık sırayla çalışır (tek backend süreci).
+ */
+const faturaSiraKilitleri = new Map<string, Promise<void>>();
+export async function faturaSirasiKilidi<T>(sube: string, fn: () => Promise<T>): Promise<T> {
+  const key = faturaNoPrefixFromSube(sube.trim().toUpperCase());
+  const onceki = faturaSiraKilitleri.get(key) ?? Promise.resolve();
+  let birak: () => void = () => {};
+  const benim = new Promise<void>((r) => { birak = r; });
+  const zincir = onceki.then(() => benim);
+  faturaSiraKilitleri.set(key, zincir);
+  await onceki;
+  try {
+    return await fn();
+  } finally {
+    birak();
+    if (faturaSiraKilitleri.get(key) === zincir) faturaSiraKilitleri.delete(key);
+  }
+}
+
 export function isDuplicateFaturaNoError(hata?: string): boolean {
   const m = (hata ?? '').toLowerCase();
   return m.includes('11603') || (m.includes('fatura numarası') && m.includes('daha önce kullanılmış'));
@@ -1083,6 +1105,7 @@ export async function tetikleSatisEFatura(saleId: string): Promise<TetikleSatisE
 
   const branchCode = branch?.code ?? 'GVN1';
 
+  return faturaSirasiKilidi(branchCode, async (): Promise<TetikleSatisEFaturaSonuc> => {
   const faturaNo = await allocateNextFaturaNo(branchCode);
   const faturaData = await satistenFaturaData(sale, faturaNo, branchCode, branch);
 
@@ -1118,6 +1141,7 @@ export async function tetikleSatisEFatura(saleId: string): Promise<TetikleSatisE
     eFaturaDurum: yeniDurum,
     mesaj: sonuc.hata,
   };
+  });
 }
 
 export async function tetikleTransferEFatura(
@@ -1151,6 +1175,7 @@ export async function tetikleTransferEFatura(
     }
   }
 
+  return faturaSirasiKilidi(kaynakBranchCode, async () => {
   const existing = await prisma.fatura.findFirst({ where: { transferId: transferRef } });
   if (existing) {
     return {
@@ -1300,6 +1325,7 @@ export async function tetikleTransferEFatura(
     faturaNo: localFaturaNo,
     hata: sonuc.hata,
   };
+  });
 }
 
 export async function processFaturaKuyruk(): Promise<{ islenen: number }> {
@@ -1309,6 +1335,8 @@ export async function processFaturaKuyruk(): Promise<{ islenen: number }> {
   });
 
   for (const kayit of bekleyenler) {
+    const kuyrukSube = (JSON.parse(kayit.faturaData) as FaturaData).sube;
+    await faturaSirasiKilidi(kuyrukSube, async () => {
     let faturaData = JSON.parse(kayit.faturaData) as FaturaData;
     if (isDuplicateFaturaNoError(kayit.hata ?? '')) {
       faturaData = await reallocateFaturaDataNo(faturaData);
@@ -1382,6 +1410,7 @@ export async function processFaturaKuyruk(): Promise<{ islenen: number }> {
         });
       }
     }
+    });
   }
 
   return { islenen: bekleyenler.length };
