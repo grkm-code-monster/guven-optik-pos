@@ -167,45 +167,70 @@ export async function gondermeBildiriminiYap(
     ? { ...(bildirim.payload as Record<string, unknown>) }
     : {};
 
+  // 23.12.2026 — Her kalem UTS'ye AYRI istek olarak gider. Önceden sadece İLK kalemin yanıtına
+  // bakılıyordu: çok kalemli bildirimde 2.+ kalemin reddi görülmüyor (yanlışlıkla "GONDERILDI"),
+  // ilk kalem reddedilince de diğer gönderilmiş kalemler "HATA" sayılıyordu. Artık her kalemin
+  // sonucu payload.kalemSonuc'a yazılır; yeniden denemede başarılı kalemler tekrar gönderilmez.
+  type KalemSonuc = { barkod: string; seriNo: string | null; lotNo: string | null; snc: string | null; hata: string | null };
+  const oncekiSonuc = Array.isArray((payloadBase as { kalemSonuc?: unknown }).kalemSonuc)
+    ? ((payloadBase as { kalemSonuc: KalemSonuc[] }).kalemSonuc)
+    : [];
+  delete (payloadBase as { kalemSonuc?: unknown }).kalemSonuc;
+  const anahtarK = (k: { barkod: string; seriNo: string | null; lotNo: string | null }) => `${k.barkod}|${k.seriNo ?? ''}|${k.lotNo ?? ''}`;
+  const zatenGitti = new Map(oncekiSonuc.filter((x) => x.snc).map((x) => [anahtarK(x), x]));
+
   const sonuclar: unknown[] = [];
+  const kalemSonuc: KalemSonuc[] = [];
   for (const kalem of bildirim.kalemler) {
+    const once = zatenGitti.get(anahtarK(kalem));
+    if (once) { kalemSonuc.push(once); continue; }
     const body: Record<string, unknown> = { ...payloadBase };
     body.UNO = kalem.barkod;
     if (kalem.seriNo) body.SNO = kalem.seriNo;
     if (kalem.lotNo) body.LNO = kalem.lotNo;
-    if (kalem.adet > 1) body.ADT = kalem.adet;
+    // Seri numarasız (lot bazlı, ör. cam/lens) kalemde UTS adet ister ("Adet bilgisi boş olamaz" UTS-H062)
+    if (kalem.adet > 1 || !kalem.seriNo) body.ADT = Math.max(1, kalem.adet || 1);
 
-    const resp = await axios.post(
-      `${baseUrl}${endpoint}`,
-      body,
-      { headers: { utsToken: utsSube.token, 'Content-Type': 'application/json' } },
-    );
-    // TANI (14.10.2026): UTS'nin HTTP 200 dönüp gövdede hata/ret bildirdiği
-    // ama bizim kodun bunu görmezden gelip "başarılı" yazdığı durumları
-    // ("GVN2 → ADESE OPTİK verme bildirimi uygulamada başarılı görünüyor
-    // ama uts.gov.tr portalında yok" şikayeti) geriye dönük inceleyebilmek
-    // için ham request+response burada loglanıyor. Önceden HİÇBİR YERDE
-    // bu veri tutulmuyordu.
+    let data: unknown;
+    try {
+      const resp = await axios.post(
+        `${baseUrl}${endpoint}`,
+        body,
+        { headers: { utsToken: utsSube.token, 'Content-Type': 'application/json' } },
+      );
+      data = resp.data;
+    } catch (err) {
+      data = { SNC: null, MSJ: [{ KOD: 'HTTP', MET: extractUtsHataDetay(err) }] };
+    }
+    // TANI (14.10.2026): ham request+response loglanır (portal ile karşılaştırma için).
     console.log(
       `[UTS ${bildirim.tip}] → ${baseUrl}${endpoint} body=${JSON.stringify(body)} ` +
-      `resp=${JSON.stringify(resp.data)}`,
+      `resp=${JSON.stringify(data)}`,
     );
-    sonuclar.push(resp.data);
+    sonuclar.push(data);
+    const d = data as { SNC?: string; MSJ?: Array<{ KOD?: string; MET?: string }> } | undefined;
+    const snc = d?.SNC || null;
+    kalemSonuc.push({
+      barkod: kalem.barkod,
+      seriNo: kalem.seriNo,
+      lotNo: kalem.lotNo,
+      snc,
+      hata: snc ? null : `${aciklaUtsRetKodu(d?.MSJ) ?? ''} ${JSON.stringify(d?.MSJ ?? data ?? null)}`.trim(),
+    });
   }
 
-  // UTS'nin "ekle" uçları başarıda SNC alanında bir bildirim/işlem no'su
-  // döner; bu alan BOŞSA (ör. gövdede HTA/hata kodu dönmüş ama HTTP yine de
-  // 200'se) artık koşulsuz "GONDERILDI" YAZMIYORUZ — SNC yoksa durum HATA
-  // olarak işaretlenip gerçek gövde hataDetay'a kaydediliyor, böylece
-  // ekranda "başarılı" görünüp UTS'ye hiç ulaşmamış bir bildirim kalmıyor.
-  const first = sonuclar[0] as { SNC?: string; MSJ?: Array<{ KOD?: string; MET?: string }> } | undefined;
-  const snc = first?.SNC || null;
-  if (!snc) {
-    const aciklama = aciklaUtsRetKodu(first?.MSJ);
-    const hataDetay = `${aciklama ? aciklama + ' — ' : ''}UTS SNC üretmedi (olası ret) — ham yanıt: ${JSON.stringify(sonuclar[0] ?? null)}`;
+  const basarili = kalemSonuc.filter((k) => k.snc);
+  const hatali = kalemSonuc.filter((k) => !k.snc);
+  const yeniPayload = { ...(bildirim.payload as Record<string, unknown> ?? {}), kalemSonuc } as Prisma.InputJsonValue;
+
+  if (hatali.length) {
+    const ozet = hatali.map((k) => `UNO=${k.barkod} SNO=${k.seriNo ?? '-'} LNO=${k.lotNo ?? '-'}: ${k.hata}`).join(' | ');
+    const hataDetay = basarili.length
+      ? `KISMİ: ${basarili.length}/${kalemSonuc.length} kalem gönderildi, ${hatali.length} kalem reddedildi — ${ozet}`
+      : `UTS SNC üretmedi (olası ret) — ${ozet}`;
     await prisma.utsBildirim.update({
       where: { id: bildirim.id },
-      data: { durum: 'HATA', utsBildirimId: null, hataDetay },
+      data: { durum: basarili.length ? 'KISMI' : 'HATA', utsBildirimId: basarili[0]?.snc ?? null, hataDetay, payload: yeniPayload },
     });
     throw new Error(hataDetay);
   }
@@ -214,9 +239,10 @@ export async function gondermeBildiriminiYap(
     where: { id: bildirim.id },
     data: {
       durum: 'GONDERILDI',
-      utsBildirimId: snc,
+      utsBildirimId: basarili[0]?.snc ?? null,
       gonderimZamani: new Date(),
       hataDetay: null,
+      payload: yeniPayload,
     },
   });
   return sonuclar;
@@ -459,7 +485,14 @@ export async function transferUtsBildirimGonder(opts: {
     karsiTaraf,
     belgeNo: opts.transferRef,
     hemenGonder: true,
-    payloadExtra: { transferRef: opts.transferRef, kaynak: 'TRANSFER_MOTOR' },
+    payloadExtra: {
+      transferRef: opts.transferRef,
+      kaynak: 'TRANSFER_MOTOR',
+      // Önceki deneme kısmen gittiyse, başarılı kalemler tekrar gönderilmesin
+      ...(mevcut?.durum === 'KISMI' && Array.isArray((mevcut.payload as { kalemSonuc?: unknown } | null)?.kalemSonuc)
+        ? { kalemSonuc: (mevcut.payload as { kalemSonuc: unknown[] }).kalemSonuc }
+        : {}),
+    },
   });
 
   if (sonuc.gonderildi) {
