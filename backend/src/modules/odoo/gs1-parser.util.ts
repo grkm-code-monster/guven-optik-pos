@@ -306,3 +306,49 @@ export function resolveEnvanterLotFields(
     gs1Parsed: false,
   };
 }
+
+/**
+ * 23.12.2026 — UTS bildirimi için karekodun TÜM olası bölünüşlerini dener, en makulünü seçer.
+ * Ayraçsız yazımlarda (ör. 0108680994099321 21305 11200915 10 1) eski çözümleyici seriyi
+ * "30511200915" diye yanlış alıyordu. Kural: geçerli tarih alanı (11/17, YYMMDD) en çok olan bölünüş,
+ * eşitse en az değişken alanlı (10/21) bölünüş seçilir. Ayraç (GS / "(" / "*") varsa kesin sınırdır.
+ */
+export function gs1EnIyiCozum(ham: string): { gtin14: string; lot?: string; serial?: string } | null {
+  const raw = normalizeGs1Raw(String(ham ?? '').trim()).replace(/^[^0-9]+/, '');
+  const m = raw.match(/^01(\d{14})/);
+  if (!m) return null;
+  const tarihGecerli = (d: string) => /^\d{6}$/.test(d) && +d.slice(2, 4) >= 1 && +d.slice(2, 4) <= 12 && +d.slice(4, 6) <= 31;
+  type Aday = { lot?: string; serial?: string; tarih: number; degisken: number };
+  const adaylar: Aday[] = [];
+  const gez = (i: number, a: Aday, gorulen: Set<string>) => {
+    if (adaylar.length > 500) return;
+    if (i === raw.length) { adaylar.push({ ...a }); return; }
+    if (raw[i] === '\x1d') { gez(i + 1, a, gorulen); return; }
+    const ai = raw.slice(i, i + 2);
+    if ((ai === '11' || ai === '17') && !gorulen.has(ai)) {
+      const d = raw.slice(i + 2, i + 8);
+      if (tarihGecerli(d)) gez(i + 8, { ...a, tarih: a.tarih + 1 }, new Set([...gorulen, ai]));
+    }
+    if ((ai === '10' || ai === '21') && !gorulen.has(ai)) {
+      const bas = i + 2;
+      const gs = raw.indexOf('\x1d', bas);
+      const sinir = gs === -1 ? raw.length : gs;
+      for (let son = bas + 1; son <= Math.min(sinir, bas + 20); son++) {
+        if (son < sinir && gs !== -1 && son !== sinir) {
+          // ayraç varsa alan ayraca kadar sürer — ara bölünüş yok
+          continue;
+        }
+        const deger = raw.slice(bas, son);
+        const yeni = { ...a, degisken: a.degisken + 1, ...(ai === '10' ? { lot: deger } : { serial: deger }) };
+        gez(son, yeni, new Set([...gorulen, ai]));
+      }
+    }
+  };
+  gez(16, { tarih: 0, degisken: 0 }, new Set());
+  const gecerli = adaylar.filter((x) => x.lot || x.serial);
+  if (!gecerli.length) return null;
+  gecerli.sort((x, y) => (y.tarih - x.tarih) || (x.degisken - y.degisken)
+    || ((y.serial?.length ?? 0) - (x.serial?.length ?? 0)));
+  const b = gecerli[0];
+  return { gtin14: m[1], lot: b.lot, serial: b.serial };
+}

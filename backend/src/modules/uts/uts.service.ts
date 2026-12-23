@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma';
 import { getSupplierInfo } from '../efatura/uyumsoft-efatura.service';
 import { execute } from '../odoo/odoo.service';
-import { isUtsSeriLotEksik, normalizeGs1Raw, parseGs1DataMatrix, utsAlanUzunlukHatasi } from '../odoo/gs1-parser.util';
+import { gs1EnIyiCozum, isUtsSeriLotEksik, normalizeGs1Raw, parseGs1DataMatrix, utsAlanUzunlukHatasi } from '../odoo/gs1-parser.util';
 import { getUtsKurumNo } from './uts-kurum.service';
 
 export type UtsBildirimTip =
@@ -362,7 +362,7 @@ type TransferUtsKaynakKalem = {
  * UTS'den daha önce ALMA ile kabul edilmiş kayıtlarda (doğru LNO/SNO) eşleşme aranır.
  */
 export async function utsKarekodCoz(ham: string): Promise<{ uno: string; lotNo: string | null; seriNo: string | null; kaynak: string } | null> {
-  const raw = normalizeGs1Raw(ham);
+  const raw = normalizeGs1Raw(ham).replace(/^[^0-9]+/, '');
   const m = raw.match(/^01(\d{14})/);
   if (!m) return null;
   const uno = m[1];
@@ -382,13 +382,11 @@ export async function utsKarekodCoz(ham: string): Promise<{ uno: string; lotNo: 
     .sort((a, b) => ((b.lotNo ?? '').length + (b.seriNo ?? '').length) - ((a.lotNo ?? '').length + (a.seriNo ?? '').length));
   if (uyan.length) return { uno, lotNo: uyan[0].lotNo ?? null, seriNo: uyan[0].seriNo ?? null, kaynak: 'UTS_KABUL' };
 
-  // 2) Ayraçsız ve 01 + (11/17 tarihleri) + 10 ile biten yazım → lot satır sonuna kadar (camlarda böyle)
-  if (!raw.includes('\x1d')) {
-    const r = raw.slice(16).match(/^(?:(?:11|17)\d{6})+10(.{1,20})$/);
-    if (r) return { uno, lotNo: r[1], seriNo: null, kaynak: 'KAREKOD' };
-  }
+  // 2) Karekodun tüm olası bölünüşleri içinden en makulü (geçerli tarih alanı en çok olan)
+  const enIyi = gs1EnIyiCozum(ham);
+  if (enIyi && (enIyi.lot || enIyi.serial)) return { uno, lotNo: enIyi.lot ?? null, seriNo: enIyi.serial ?? null, kaynak: 'KAREKOD' };
 
-  // 3) Genel GS1 çözümleyici
+  // 3) Genel GS1 çözümleyici (standart dışı ek alanlı kodlar için)
   if (!gs1 || (!gs1.lot && !gs1.serial)) return null;
   return { uno, lotNo: gs1.lot ?? null, seriNo: gs1.serial ?? null, kaynak: 'KAREKOD' };
 }
