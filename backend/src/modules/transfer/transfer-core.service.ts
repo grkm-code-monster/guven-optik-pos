@@ -265,14 +265,24 @@ async function baslatSirketIciTransfer(
   await execute('stock.picking', 'action_assign', [[pickingId]], {}, kaynakSirketId);
 
   // 02.12.2026 — lot eşleştirme hareket (move) bazında; istenen lot zorunlu
-  await lotlariHareketlereYaz({
-    pickingId,
-    companyId: kaynakSirketId,
-    kalemler: kalemler.map((k) => ({ miktar: k.miktar, lotId: k.lotId ?? undefined })),
-    moveIds,
-    locationId: kaynakId,
-    locationDestId: hedefId,
-  });
+  try {
+    await lotlariHareketlereYaz({
+      pickingId,
+      companyId: kaynakSirketId,
+      kalemler: kalemler.map((k) => ({ miktar: k.miktar, lotId: k.lotId ?? undefined, productId: k.resolvedProductId ?? k.productId })),
+      moveIds,
+      locationId: kaynakId,
+      locationDestId: hedefId,
+    });
+  } catch (err) {
+    // 24.12.2026 — yarım kalan transfer Odoo'da rezervasyonlarıyla asılı kalmasın: iptal et
+    try {
+      await execute('stock.picking', 'action_cancel', [[pickingId]], {}, kaynakSirketId);
+    } catch (ce) {
+      console.error('[transfer] yarım transfer iptal edilemedi', pickingId, ce instanceof Error ? ce.message : ce);
+    }
+    throw err;
+  }
 
   const pickingData = await execute(
     'stock.picking',

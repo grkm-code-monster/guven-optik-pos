@@ -12,7 +12,16 @@ import { execute } from '../odoo/odoo.service';
  * Artık her kalem kendi hareketine (moveId) bağlanır; istenen lot farklıysa rezerve satır silinip
  * istenen lotla yeniden oluşturulur.
  */
-export type LotEsleKalem = { miktar?: number; lotId?: number | null };
+export type LotEsleKalem = { miktar?: number; lotId?: number | null; productId?: number; resolvedProductId?: number };
+
+/**
+ * 24.12.2026 — Odoo `action_confirm` aynı ürünün hareketlerini BİRLEŞTİRİR (100 kalem → 15 hareket).
+ * Önceki sürüm her kalemi kendi moveId'sine bağlıyordu; birleşen hareketler silindiği için aynı üründen
+ * 2+ lot içeren transferlerde lotların çoğu yazılamıyor ve transfer "istenen lot yazılamadı" ile duruyordu
+ * (24.12.2026, NG/IN/00216 → GVN2, 100 lens). Artık eşleştirme ÜRÜN bazında yapılır: transferdeki o ürünün
+ * hareket(ler)ine, istenen her lot için ayrı satır yazılır; istenmeyen rezervasyonlar silinir.
+ */
+type Satir = { id: number; move_id?: [number, string] | false; product_id?: [number, string]; lot_id?: [number, string] | false; quantity?: number };
 
 export async function lotlariHareketlereYaz(opts: {
   pickingId: number;
@@ -25,80 +34,106 @@ export async function lotlariHareketlereYaz(opts: {
   lotCoz?: (kalem: LotEsleKalem, productId: number) => Promise<number | undefined>;
 }): Promise<void> {
   const { pickingId, companyId, kalemler, moveIds, locationId, locationDestId, lotCoz } = opts;
-  const satirlar = (await execute(
+  const satirOku = async () => (await execute(
     'stock.move.line',
     'search_read',
     [[['picking_id', '=', pickingId]]],
-    { fields: ['id', 'move_id', 'product_id', 'lot_id', 'quantity'], limit: 500 },
+    { fields: ['id', 'move_id', 'product_id', 'lot_id', 'quantity'], limit: 2000 },
     companyId,
-  )) as Array<{ id: number; move_id?: [number, string] | false; product_id?: [number, string]; lot_id?: [number, string] | false; quantity?: number }>;
+  )) as Satir[];
 
-  const hareketSatirlari = new Map<number, typeof satirlar>();
-  for (const s of satirlar) {
-    const mid = s.move_id ? s.move_id[0] : 0;
-    const l = hareketSatirlari.get(mid) ?? [];
-    l.push(s);
-    hareketSatirlari.set(mid, l);
+  // Transferdeki (birleşmiş olabilecek) hareketler
+  const hareketler = (await execute(
+    'stock.move',
+    'search_read',
+    [[['picking_id', '=', pickingId], ['state', 'not in', ['cancel', 'done']]]],
+    { fields: ['id', 'product_id'], limit: 2000 },
+    companyId,
+  )) as Array<{ id: number; product_id: [number, string] }>;
+  const urunHareketleri = new Map<number, number[]>();
+  for (const m of hareketler) {
+    const l = urunHareketleri.get(m.product_id[0]) ?? [];
+    l.push(m.id);
+    urunHareketleri.set(m.product_id[0], l);
   }
-
-  const hareketler = (await execute('stock.move', 'read', [moveIds, ['id', 'product_id']], {}, companyId)) as Array<{ id: number; product_id: [number, string] }>;
   const urunByMove = new Map(hareketler.map((m) => [m.id, m.product_id[0]]));
 
-  for (let k = 0; k < kalemler.length; k++) {
-    const kalem = kalemler[k];
-    const moveId = moveIds[k];
-    if (!moveId) continue;
-    const productId = urunByMove.get(moveId);
-    if (!productId) continue;
-    const miktar = kalem.miktar || 1;
-    const hedefLot = lotCoz ? await lotCoz(kalem, productId) : (kalem.lotId ?? undefined);
-    const mevcut = hareketSatirlari.get(moveId) ?? [];
+  // Kalem → ürün (önce kalemin kendi ürünü, yoksa oluşturulan hareketin ürünü)
+  const kalemUrun = (k: number): number | undefined => {
+    const kl = kalemler[k];
+    return kl.resolvedProductId ?? kl.productId ?? urunByMove.get(moveIds[k]);
+  };
 
-    const uygun = mevcut.find((s) => !hedefLot || (s.lot_id && s.lot_id[0] === hedefLot));
-    if (uygun && !lotCoz) {
-      // Kaynak taraf: doğru lot zaten rezerve — miktarı yaz, fazlalık satırları sil
-      await execute('stock.move.line', 'write', [[uygun.id], { quantity: miktar }], {}, companyId);
-      const fazla = mevcut.filter((s) => s.id !== uygun.id).map((s) => s.id);
-      if (fazla.length) await execute('stock.move.line', 'unlink', [fazla], {}, companyId);
-      continue;
-    }
-    if (lotCoz && mevcut.length) {
-      // Hedef (tedarikçiden giriş): rezervasyon yok — ilk satıra lot ve miktarı yaz
-      const vals: Record<string, unknown> = { quantity: miktar };
-      if (hedefLot) vals.lot_id = hedefLot;
-      await execute('stock.move.line', 'write', [[mevcut[0].id], vals], {}, companyId);
-      const fazla = mevcut.slice(1).map((s) => s.id);
-      if (fazla.length) await execute('stock.move.line', 'unlink', [fazla], {}, companyId);
-      continue;
-    }
-    // Yanlış lot rezerve edilmiş ya da satır yok: rezerve satırları kaldır, istenen lotla oluştur
-    if (mevcut.length) await execute('stock.move.line', 'unlink', [mevcut.map((s) => s.id)], {}, companyId);
-    const vals: Record<string, unknown> = {
-      move_id: moveId,
-      picking_id: pickingId,
-      product_id: productId,
-      quantity: miktar,
-      location_id: locationId,
-      location_dest_id: locationDestId,
-      product_uom_id: 1,
-    };
-    if (hedefLot) vals.lot_id = hedefLot;
-    await execute('stock.move.line', 'create', [vals], {}, companyId);
+  // Ürün bazında gruplama: her ürün için istenen lot listesi
+  const gruplar = new Map<number, Array<{ lot?: number; miktar: number }>>();
+  for (let k = 0; k < kalemler.length; k++) {
+    const urun = kalemUrun(k);
+    if (!urun || !urunHareketleri.has(urun)) continue;
+    const hedefLot = lotCoz ? await lotCoz(kalemler[k], urun) : (kalemler[k].lotId ?? undefined);
+    const g = gruplar.get(urun) ?? [];
+    g.push({ lot: hedefLot || undefined, miktar: kalemler[k].miktar || 1 });
+    gruplar.set(urun, g);
   }
 
-  // Doğrulama: her lotlu kalemin hareketinde istenen lot olmalı
+  const satirlar = await satirOku();
+  for (const [urun, istenen] of gruplar) {
+    const mids = urunHareketleri.get(urun)!;
+    const anaMove = mids[0];
+    const mevcut = satirlar.filter((s) => s.move_id && mids.includes(s.move_id[0]));
+
+    if (lotCoz) {
+      // Hedef (giriş) tarafı: rezervasyon yok — her lot için bir satır
+      for (let i = 0; i < istenen.length; i++) {
+        const vals: Record<string, unknown> = { quantity: istenen[i].miktar };
+        if (istenen[i].lot) vals.lot_id = istenen[i].lot;
+        if (mevcut[i]) {
+          await execute('stock.move.line', 'write', [[mevcut[i].id], vals], {}, companyId);
+        } else {
+          await execute('stock.move.line', 'create', [{
+            ...vals, move_id: anaMove, picking_id: pickingId, product_id: urun,
+            location_id: locationId, location_dest_id: locationDestId, product_uom_id: 1,
+          }], {}, companyId);
+        }
+      }
+      const fazla = mevcut.slice(istenen.length).map((s) => s.id);
+      if (fazla.length) await execute('stock.move.line', 'unlink', [fazla], {}, companyId);
+      continue;
+    }
+
+    // Kaynak (çıkış) tarafı: doğru lotla rezerve satırlar korunur, diğerleri silinir, eksik lotlar eklenir
+    const kalanIstek = [...istenen];
+    const tut: Array<{ id: number; miktar: number }> = [];
+    const sil: number[] = [];
+    for (const s of mevcut) {
+      const lot = s.lot_id ? s.lot_id[0] : undefined;
+      const idx = kalanIstek.findIndex((x) => x.lot === lot); // lotsuz ürün: lotsuz satır korunur
+      if (idx >= 0) {
+        tut.push({ id: s.id, miktar: kalanIstek[idx].miktar });
+        kalanIstek.splice(idx, 1);
+      } else {
+        sil.push(s.id);
+      }
+    }
+    if (sil.length) await execute('stock.move.line', 'unlink', [sil], {}, companyId);
+    for (const t of tut) await execute('stock.move.line', 'write', [[t.id], { quantity: t.miktar }], {}, companyId);
+    for (const x of kalanIstek) {
+      const vals: Record<string, unknown> = {
+        move_id: anaMove, picking_id: pickingId, product_id: urun, quantity: x.miktar,
+        location_id: locationId, location_dest_id: locationDestId, product_uom_id: 1,
+      };
+      if (x.lot) vals.lot_id = x.lot;
+      await execute('stock.move.line', 'create', [vals], {}, companyId);
+    }
+  }
+
+  // Doğrulama: her lotlu kalemin lotu, kendi ürününün hareketinde bir satırda olmalı
   if (!lotCoz) {
-    const son = (await execute(
-      'stock.move.line',
-      'search_read',
-      [[['picking_id', '=', pickingId]]],
-      { fields: ['move_id', 'lot_id'], limit: 500 },
-      companyId,
-    )) as Array<{ move_id?: [number, string] | false; lot_id?: [number, string] | false }>;
+    const son = await satirOku();
     for (let k = 0; k < kalemler.length; k++) {
       const lot = kalemler[k].lotId;
       if (!lot) continue;
-      const ok = son.some((s) => s.move_id && s.move_id[0] === moveIds[k] && s.lot_id && s.lot_id[0] === lot);
+      const mids = urunHareketleri.get(kalemUrun(k) ?? -1) ?? [];
+      const ok = son.some((s) => s.move_id && mids.includes(s.move_id[0]) && s.lot_id && s.lot_id[0] === lot);
       if (!ok) throw new Error(`Transfer satırına istenen lot (#${lot}) yazılamadı — transfer durduruldu`);
     }
   }
