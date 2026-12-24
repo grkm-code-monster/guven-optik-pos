@@ -176,6 +176,11 @@ export async function gondermeBildiriminiYap(
     ? ((payloadBase as { kalemSonuc: KalemSonuc[] }).kalemSonuc)
     : [];
   delete (payloadBase as { kalemSonuc?: unknown }).kalemSonuc;
+  // 24.12.2026 — Bekleyen almayı kabul ederken hangi VERME bildirimine karşılık geldiği (BID) gönderilir;
+  // lot bazlı ürünlerde aynı lotun birden çok bildirimi varsa UTS "birden fazla bildirim bulundu" (UTS-H171) diyordu.
+  const almaBid = (payloadBase as { utsAlmaBid?: unknown }).utsAlmaBid;
+  delete (payloadBase as { utsAlmaBid?: unknown }).utsAlmaBid;
+  if (bildirim.tip === 'ALMA' && typeof almaBid === 'string' && almaBid.trim()) (payloadBase as Record<string, unknown>).BID = almaBid.trim();
   const anahtarK = (k: { barkod: string; seriNo: string | null; lotNo: string | null }) => `${k.barkod}|${k.seriNo ?? ''}|${k.lotNo ?? ''}`;
   const zatenGitti = new Map(oncekiSonuc.filter((x) => x.snc).map((x) => [anahtarK(x), x]));
 

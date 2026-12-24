@@ -97,7 +97,33 @@ async function fizikselYerBul(b: { lotId: number | null; lotAdi: string | null; 
       }
     }
   }
-  return { tip: 'BILINMIYOR', neden: 'Stokta değil, satış kaydı da bulunamadı' };
+  // 24.12.2026 — Programda satış kalemi lot adıyla eşleşmezse Odoo'da lotun müşteriye çıkış hareketine bakılır
+  const ml = await ara('stock.move.line', [['lot_id', 'in', lotIds], ['state', '=', 'done']], ['location_id', 'location_dest_id', 'picking_id', 'date'], 50);
+  const yerler = await ara('stock.location', [['id', 'in', [...new Set(ml.map((m) => m.location_dest_id[0]))]]], ['id', 'usage'], 50);
+  const musteriYer = new Set(yerler.filter((y) => y.usage === 'customer').map((y) => y.id));
+  const cikis = ml.filter((m) => musteriYer.has(m.location_dest_id[0])).sort((x, y) => String(y.date).localeCompare(String(x.date)))[0];
+  if (cikis) {
+    const sube = lokKod(cikis.location_id[0]);
+    let belgeNo = '', musteri: string | null = null;
+    if (cikis.picking_id) {
+      const pk = await ara('stock.picking', [['id', '=', cikis.picking_id[0]]], ['origin', 'partner_id', 'sale_id'], 1);
+      const saleId = pk[0]?.sale_id?.[0];
+      musteri = pk[0]?.partner_id?.[1] ?? null;
+      belgeNo = pk[0]?.origin ?? '';
+      if (saleId) {
+        const sl = await prisma.sale.findFirst({ where: { odooSaleOrderId: saleId } });
+        if (sl) {
+          const br = await prisma.branch.findUnique({ where: { id: sl.branchId }, select: { code: true } });
+          const cu = await prisma.customer.findUnique({ where: { id: sl.customerId }, select: { name: true } }).catch(() => null);
+          const ref = (sl as unknown as { referansNo?: string | null }).referansNo;
+          if (br) return { tip: 'SATILDI', sube: br.code, lotAdi, belgeNo: ref || `SATIS-${sl.id.slice(0, 10)}`, musteri: (cu as { name?: string } | null)?.name ?? musteri };
+        }
+      }
+    }
+    if (sube) return { tip: 'SATILDI', sube, lotAdi, belgeNo: belgeNo || `ODOO-${cikis.picking_id?.[0] ?? ''}`, musteri };
+  }
+  const sonHareket = ml.sort((x, y) => String(y.date).localeCompare(String(x.date)))[0];
+  return { tip: 'BILINMIYOR', neden: sonHareket ? `Stokta değil, satış bulunamadı (son hareket: ${sonHareket.location_id?.[1]} → ${sonHareket.location_dest_id?.[1]})` : 'Stokta değil, satış kaydı da bulunamadı' };
 }
 
 function h002mi(hata?: string | null): boolean {
@@ -181,12 +207,17 @@ export async function utsGeceEsitlemeCalistir(tetikleyen = 'CRON'): Promise<{ ca
           const hedefKarsi = await resolveTransferKarsiTaraf(hedef);
           let digerHata: string | null = null;
           sahip = null;
+          const hedefKurum = subeler.find((x) => x.branch.code === hedef)?.kurumNo ?? null;
           for (const c of adaylar) {
             const cId = await branchIdFromSubeKodu(c);
             if (!cId) continue;
+            // Aynı UTS kurumuna (aynı firma hesabı) verme yapılamaz (UTS-H108) — atla
+            const cKurum = subeler.find((x) => x.branch.code === c)?.kurumNo ?? null;
+            if (hedefKurum && cKurum && String(hedefKurum) === String(cKurum)) continue;
             const r = await bildirimOlusturVeGonder({ tip: 'VERME', branchId: cId, kalemler: [kalem], karsiTaraf: hedefKarsi, belgeNo, hemenGonder: true, payloadExtra: { kaynak: 'GECE_ESITLEME', esitlemeId: b.id } });
             if (r.gonderildi) { sahip = c; break; }
-            if (!h002mi(r.hata)) { digerHata = `${c}: ${String(r.hata ?? '').slice(0, 200)}`; break; }
+            // Sahip olmayan şubenin H002'si beklenen; başka hata (token geçersiz, SKT vb.) not edilir, diğer şubelerle devam
+            if (!h002mi(r.hata)) { digerHata = `${c}: ${String(r.hata ?? '').slice(0, 200)}`; continue; }
             // "bu şube sahibi değil" denemesi UTS'de iz bırakmaz; bildirim kuyruğunu kirletmesin
             if (r.bildirimId) await prisma.utsBildirim.delete({ where: { id: r.bildirimId } }).catch(() => undefined);
           }
