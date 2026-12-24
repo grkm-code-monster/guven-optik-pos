@@ -535,7 +535,7 @@ export async function eskiSatislar(f: Filtre): Promise<RaporSonuc> {
     for (const k of kalemler) {
       satirlar.push({
         tarih: s.tarih ? trGun(s.tarih) : '',
-        sube: s.subeKodu ?? s.customer?.kaynakSube ?? '',
+        sube: (s as any).subeAdi ?? s.subeKodu ?? s.customer?.kaynakSube ?? '',
         musteri,
         telefon: tel,
         urun: k?.urunAdi ?? '',

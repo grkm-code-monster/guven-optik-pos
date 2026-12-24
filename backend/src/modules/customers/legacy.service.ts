@@ -20,6 +20,49 @@ function normalizePhoneDigits(phone: string) {
   return phone.replace(/\D/g, '');
 }
 
+// ───────────── 24.12.2026: aynı kişinin birden fazla Siber kartı ─────────────
+// Kural (kullanıcı kararı 1-a): aynı telefon + aynı soyadı + en az bir ortak ad → aynı kişi.
+// Örn. "NECİBE TEKE" ve "MAZLUM NECİBE TEKE" birleşir, aynı telefondaki "DURSUN TEKE" ayrı kalır.
+function trUpper(v: string) {
+  return v.toLocaleUpperCase('tr-TR').replace(/\s+/g, ' ').trim();
+}
+
+function isimParcalari(ad?: string | null, soyad?: string | null) {
+  const kelimeler = trUpper([ad, soyad].filter(Boolean).join(' ')).split(' ').filter(Boolean);
+  const soyadi = kelimeler.length ? kelimeler[kelimeler.length - 1] : '';
+  return { soyadi, adlar: kelimeler.slice(0, -1) };
+}
+
+function telefonAnahtari(legacy: { cepTelefon?: string | null; telefon1?: string | null }) {
+  const d = normalizePhoneDigits(legacyPrimaryPhone(legacy));
+  return d.length >= 7 ? d.slice(-10) : '';
+}
+
+type KartOzet = { id: string; ad: string | null; soyad: string | null; cepTelefon: string | null; telefon1: string | null };
+
+function ayniKisi(a: KartOzet, b: KartOzet) {
+  const ta = telefonAnahtari(a);
+  if (!ta || ta !== telefonAnahtari(b)) return false;
+  const ia = isimParcalari(a.ad, a.soyad);
+  const ib = isimParcalari(b.ad, b.soyad);
+  if (!ia.soyadi || ia.soyadi !== ib.soyadi) return false;
+  if (ia.adlar.length === 0 || ib.adlar.length === 0) return true;
+  return ia.adlar.some((x) => ib.adlar.includes(x));
+}
+
+async function kardesKartlar(legacy: KartOzet): Promise<KartOzet[]> {
+  const anahtar = telefonAnahtari(legacy);
+  if (!anahtar) return [legacy];
+  const adaylar = await prisma.legacyCustomer.findMany({
+    where: { OR: [{ cepTelefon: { contains: anahtar } }, { telefon1: { contains: anahtar } }] },
+    select: { id: true, ad: true, soyad: true, cepTelefon: true, telefon1: true },
+    take: 50,
+  });
+  const kartlar = adaylar.filter((k) => k.id === legacy.id || ayniKisi(legacy, k));
+  if (!kartlar.some((k) => k.id === legacy.id)) kartlar.push(legacy);
+  return kartlar;
+}
+
 export async function searchLegacyCustomers(q: string) {
   const rows = await prisma.legacyCustomer.findMany({
     where: {
@@ -30,7 +73,7 @@ export async function searchLegacyCustomers(q: string) {
         { cepTelefon: { contains: q, mode: 'insensitive' } },
       ],
     },
-    take: 20,
+    take: 40,
     orderBy: [{ ad: 'asc' }, { soyad: 'asc' }],
     include: {
       _count: { select: { sales: true, prescriptions: true } },
@@ -56,44 +99,92 @@ export async function searchLegacyCustomers(q: string) {
   const lastSaleByCustomer = new Map(saleStats.map((s) => [s.legacyCustomerId, s._max.tarih]));
   const lastRxByCustomer = new Map(rxStats.map((s) => [s.legacyCustomerId, s._max.tarih]));
 
-  return rows.map((row) => ({
-    id: row.id,
-    ad: row.ad,
-    soyad: row.soyad,
-    name: legacyDisplayName(row.ad, row.soyad),
-    telefon: legacyPrimaryPhone(row) || null,
-    kaynakSube: row.kaynakSube,
-    siberCariHesapId: row.siberCariHesapId,
-    saleCount: row._count.sales,
-    lastSaleAt: lastSaleByCustomer.get(row.id) ?? null,
-    prescriptionCount: row._count.prescriptions,
-    lastPrescriptionAt: lastRxByCustomer.get(row.id) ?? null,
-    _kaynak: 'legacy' as const,
-  }));
+  // Aynı kişiye ait kartları tek satırda topla
+  const gruplar: (typeof rows)[] = [];
+  for (const row of rows) {
+    const g = gruplar.find((grp) => grp.some((x) => ayniKisi(x, row)));
+    if (g) g.push(row);
+    else gruplar.push([row]);
+  }
+  const enGec = (a: Date | null | undefined, b: Date | null | undefined) => (!a ? b ?? null : !b ? a : a > b ? a : b);
+
+  return gruplar.slice(0, 20).map((grp) => {
+    // Temsilci: en çok satışı olan kart
+    const row = [...grp].sort((a, b) => b._count.sales - a._count.sales)[0];
+    let lastSaleAt: Date | null = null;
+    let lastPrescriptionAt: Date | null = null;
+    for (const x of grp) {
+      lastSaleAt = enGec(lastSaleAt, lastSaleByCustomer.get(x.id));
+      lastPrescriptionAt = enGec(lastPrescriptionAt, lastRxByCustomer.get(x.id));
+    }
+    return {
+      id: row.id,
+      ad: row.ad,
+      soyad: row.soyad,
+      name: legacyDisplayName(row.ad, row.soyad),
+      telefon: legacyPrimaryPhone(row) || null,
+      kaynakSube: row.kaynakSube,
+      siberCariHesapId: row.siberCariHesapId,
+      saleCount: grp.reduce((a, x) => a + x._count.sales, 0),
+      lastSaleAt,
+      prescriptionCount: grp.reduce((a, x) => a + x._count.prescriptions, 0),
+      lastPrescriptionAt,
+      kartSayisi: grp.length,
+      _kaynak: 'legacy' as const,
+    };
+  });
 }
 
 export async function getLegacyCustomerDetail(id: string) {
-  const legacy = await prisma.legacyCustomer.findUnique({
-    where: { id },
-    include: {
-      sales: {
-        include: { items: true },
-        orderBy: [{ tarih: 'desc' }, { importedAt: 'desc' }],
-      },
-      prescriptions: {
-        orderBy: [{ tarih: 'desc' }, { importedAt: 'desc' }],
-      },
-    },
-  });
+  const legacy = await prisma.legacyCustomer.findUnique({ where: { id } });
 
   if (!legacy) {
     throw codeError('LEGACY_CUSTOMER_NOT_FOUND', 'Arşiv müşterisi bulunamadı.');
   }
 
+  const kartlar = await kardesKartlar(legacy);
+  const kartIds = kartlar.map((k) => k.id);
+  const kartDetay = await prisma.legacyCustomer.findMany({
+    where: { id: { in: kartIds } },
+    select: { id: true, siberCariHesapId: true, ad: true, soyad: true, kaynakSube: true },
+  });
+  const kartAdi = new Map(kartDetay.map((k) => [k.id, legacyDisplayName(k.ad, k.soyad)]));
+
+  const [sales, prescriptions] = await Promise.all([
+    prisma.legacySale.findMany({
+      where: { legacyCustomerId: { in: kartIds } },
+      include: { items: { orderBy: { siberStokHrkDtId: 'asc' } }, payments: { orderBy: [{ tarih: 'asc' }, { siberCariHrkId: 'asc' }] } } as any,
+      orderBy: [{ tarih: 'desc' }, { siberStokHrkId: 'desc' }],
+    }),
+    prisma.legacyPrescription.findMany({
+      where: { legacyCustomerId: { in: kartIds } },
+      orderBy: [{ tarih: 'desc' }, { importedAt: 'desc' }],
+    }),
+  ]);
+
+  const rxBySale = new Map<number, (typeof prescriptions)[number]>();
+  for (const rx of prescriptions) if (rx.siberStokHrkId != null && !rxBySale.has(rx.siberStokHrkId)) rxBySale.set(rx.siberStokHrkId, rx);
+  const saleHrk = new Set(sales.map((s) => s.siberStokHrkId));
+
+  let toplamKalanBorc = 0;
+  const satislar = sales.map((s: any) => {
+    toplamKalanBorc += Number(s.kalanBorc ?? 0);
+    return {
+      ...s,
+      kartAdi: kartAdi.get(s.legacyCustomerId) ?? null,
+      recete: rxBySale.get(s.siberStokHrkId) ?? null,
+    };
+  });
+
   return {
     ...legacy,
     name: legacyDisplayName(legacy.ad, legacy.soyad),
     telefon: legacyPrimaryPhone(legacy) || null,
+    kartlar: kartDetay.map((k) => ({ ...k, name: legacyDisplayName(k.ad, k.soyad) })),
+    sales: satislar,
+    // Satışa bağlı olmayan (sadece ölçü alınan) reçeteler
+    prescriptions: prescriptions.filter((rx) => rx.siberStokHrkId == null || !saleHrk.has(rx.siberStokHrkId)),
+    toplamKalanBorc: Math.round(toplamKalanBorc * 100) / 100,
   };
 }
 

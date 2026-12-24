@@ -63,7 +63,58 @@ export type LegacyCustomerSearchHit = {
   lastSaleAt?: string | null
   prescriptionCount: number
   lastPrescriptionAt?: string | null
+  kartSayisi?: number
   _kaynak: 'legacy'
+}
+
+type Sayi = string | number | null | undefined
+
+export type LegacyPrescription = {
+  id: string
+  siberStokHrkId?: number | null
+  tarih?: string | null
+  r_sph?: Sayi; r_cyl?: Sayi; r_aks?: number | null; r_add?: Sayi; r_pd?: string | null; r_yukseklik?: string | null
+  l_sph?: Sayi; l_cyl?: Sayi; l_aks?: number | null; l_add?: Sayi; l_pd?: string | null; l_yukseklik?: string | null
+  near_r_sph?: Sayi; near_r_cyl?: Sayi; near_r_aks?: number | null; near_r_add?: Sayi; near_r_pd?: string | null
+  near_l_sph?: Sayi; near_l_cyl?: Sayi; near_l_aks?: number | null; near_l_add?: Sayi; near_l_pd?: string | null
+  uzakCam?: string | null
+  yakinCam?: string | null
+  resmi?: boolean | null
+  doktor?: string | null
+  hastane?: string | null
+  eReceteNo?: string | null
+}
+
+export type LegacyPayment = {
+  id: string
+  tarih?: string | null
+  tutar: Sayi
+  tur: string
+  vadeTarih?: string | null
+  kalan?: Sayi
+  sonradan?: boolean
+  kapattigiTur?: string | null
+  subeAdi?: string | null
+}
+
+export type LegacySale = {
+  id: string
+  siberStokHrkId?: number
+  tarih?: string | null
+  toplamTutar?: Sayi
+  brutToplam?: Sayi
+  iskontoToplam?: Sayi
+  subeKodu?: string | null
+  subeAdi?: string | null
+  belgeNo?: string | null
+  tip?: 'SATIS' | 'HIZMET' | 'IADE' | string | null
+  saticiAdi?: string | null
+  notlar?: string | null
+  kalanBorc?: Sayi
+  kartAdi?: string | null
+  items: Array<{ id: string; urunAdi?: string | null; grup?: string | null; marka?: string | null; miktar?: Sayi; fiyat?: Sayi; tutar?: Sayi }>
+  payments?: LegacyPayment[]
+  recete?: LegacyPrescription | null
 }
 
 export type LegacyCustomerDetail = {
@@ -75,21 +126,10 @@ export type LegacyCustomerDetail = {
   tcKimlikNo?: string | null
   adres?: string | null
   kaynakSube?: string | null
-  sales: Array<{
-    id: string
-    tarih?: string | null
-    toplamTutar?: string | number | null
-    subeKodu?: string | null
-    items: Array<{ id: string; urunAdi?: string | null; miktar?: string | number | null; fiyat?: string | number | null }>
-  }>
-  prescriptions: Array<{
-    id: string
-    tarih?: string | null
-    r_sph?: string | number | null
-    r_cyl?: string | number | null
-    l_sph?: string | number | null
-    l_cyl?: string | number | null
-  }>
+  kartlar?: Array<{ id: string; siberCariHesapId: number; name: string; kaynakSube?: string | null }>
+  sales: LegacySale[]
+  prescriptions: LegacyPrescription[]
+  toplamKalanBorc?: number
 }
 
 export async function searchLegacyCustomers(q: string): Promise<LegacyCustomerSearchHit[]> {

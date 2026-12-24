@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   getLegacyCustomerDetail,
   promoteLegacyCustomer,
   searchLegacyCustomers,
   type LegacyCustomerDetail,
   type LegacyCustomerSearchHit,
+  type LegacyPrescription,
+  type LegacySale,
 } from '../../api/customers.api'
 
 function formatDate(v: string | Date | null | undefined) {
@@ -16,13 +18,6 @@ function formatMoney(v: unknown) {
   const n = Number(v)
   if (Number.isNaN(n)) return '-'
   return `${n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`
-}
-
-function rxSummary(rx: LegacyCustomerDetail['prescriptions'][number]) {
-  const parts: string[] = []
-  if (rx.r_sph != null || rx.r_cyl != null) parts.push(`R: ${rx.r_sph ?? '—'}/${rx.r_cyl ?? '—'}`)
-  if (rx.l_sph != null || rx.l_cyl != null) parts.push(`L: ${rx.l_sph ?? '—'}/${rx.l_cyl ?? '—'}`)
-  return parts.join(' · ') || 'Reçete'
 }
 
 type LegacyArchiveSearchProps = {
@@ -155,6 +150,7 @@ export function LegacyArchiveSearchResults({
                       {row.saleCount} satış
                       {row.lastSaleAt ? ` · son: ${formatDate(row.lastSaleAt)}` : ''}
                       {row.prescriptionCount ? ` · ${row.prescriptionCount} reçete` : ''}
+                      {row.kartSayisi && row.kartSayisi > 1 ? ` · ${row.kartSayisi} kart birleşik` : ''}
                     </div>
                   </div>
                 </div>
@@ -270,6 +266,203 @@ export function LegacyArchiveSearchResults({
   )
 }
 
+function sayiVar(v: unknown) {
+  return v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v))
+}
+
+function derece(v: unknown) {
+  if (!sayiVar(v)) return '–'
+  const n = Number(v)
+  const t = Math.abs(n).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return n > 0 ? `+${t}` : n < 0 ? `-${t}` : t
+}
+
+function metin(v: unknown) {
+  if (v === null || v === undefined || String(v).trim() === '') return '–'
+  return String(v)
+}
+
+const GRUP_ETIKET: Record<string, string> = {
+  OPTİK: 'ÇERÇEVE',
+  GÜNEŞ: 'GÜNEŞ',
+  CAM: 'CAM',
+  'LENS OPTİK': 'LENS',
+  'LENS ESTETİK': 'RENKLİ LENS',
+  SOLÜSYON: 'SOLÜSYON',
+  'YARDIMCI MALZEME': 'AKSESUAR',
+}
+
+const hucre: CSSProperties = { padding: '3px 6px', borderBottom: '1px solid #f3f4f6', textAlign: 'center', whiteSpace: 'nowrap' }
+const baslikHucre: CSSProperties = { ...hucre, fontWeight: 800, color: '#6b7280', fontSize: 10 }
+
+function receteDolu(rx: LegacyPrescription, yakin: boolean) {
+  const alan = yakin
+    ? [rx.near_r_sph, rx.near_r_cyl, rx.near_r_aks, rx.near_r_add, rx.near_l_sph, rx.near_l_cyl, rx.near_l_aks, rx.near_l_add, rx.yakinCam]
+    : [rx.r_sph, rx.r_cyl, rx.r_aks, rx.r_add, rx.l_sph, rx.l_cyl, rx.l_aks, rx.l_add, rx.uzakCam]
+  return alan.some((v) => v !== null && v !== undefined && v !== '' && Number(v) !== 0)
+}
+
+function ReceteTablosu({ rx }: { rx: LegacyPrescription }) {
+  const satirlar: Array<[string, unknown, unknown, unknown, unknown, unknown, unknown]> = []
+  if (receteDolu(rx, false)) {
+    satirlar.push(['Uzak  Sağ', rx.r_sph, rx.r_cyl, rx.r_aks, rx.r_add, rx.r_pd, rx.r_yukseklik])
+    satirlar.push(['Uzak  Sol', rx.l_sph, rx.l_cyl, rx.l_aks, rx.l_add, rx.l_pd, rx.l_yukseklik])
+  }
+  if (receteDolu(rx, true)) {
+    satirlar.push(['Yakın Sağ', rx.near_r_sph, rx.near_r_cyl, rx.near_r_aks, rx.near_r_add, rx.near_r_pd, null])
+    satirlar.push(['Yakın Sol', rx.near_l_sph, rx.near_l_cyl, rx.near_l_aks, rx.near_l_add, rx.near_l_pd, null])
+  }
+  const ek = [
+    rx.resmi ? 'Resmi (SGK) reçete' : null,
+    rx.uzakCam ? `Uzak cam: ${rx.uzakCam}` : null,
+    rx.yakinCam ? `Yakın cam: ${rx.yakinCam}` : null,
+    rx.doktor ? `Doktor: ${rx.doktor}` : null,
+    rx.hastane ? `Hastane: ${rx.hastane}` : null,
+    rx.eReceteNo ? `e-Reçete: ${rx.eReceteNo}` : null,
+  ].filter(Boolean)
+  return (
+    <div>
+      {satirlar.length > 0 ? (
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ borderCollapse: 'collapse', fontSize: 11, color: '#111' }}>
+            <thead>
+              <tr>
+                <th style={{ ...baslikHucre, textAlign: 'left' }}></th>
+                <th style={baslikHucre}>SPH</th>
+                <th style={baslikHucre}>CYL</th>
+                <th style={baslikHucre}>AKS</th>
+                <th style={baslikHucre}>ADD</th>
+                <th style={baslikHucre}>PD</th>
+                <th style={baslikHucre}>YÜKS.</th>
+              </tr>
+            </thead>
+            <tbody>
+              {satirlar.map((r) => (
+                <tr key={r[0]}>
+                  <td style={{ ...hucre, textAlign: 'left', fontWeight: 700 }}>{r[0]}</td>
+                  <td style={hucre}>{derece(r[1])}</td>
+                  <td style={hucre}>{derece(r[2])}</td>
+                  <td style={hucre}>{sayiVar(r[3]) && Number(r[3]) !== 0 ? `${r[3]}°` : '–'}</td>
+                  <td style={hucre}>{sayiVar(r[4]) && Number(r[4]) !== 0 ? derece(r[4]) : '–'}</td>
+                  <td style={hucre}>{metin(r[5])}</td>
+                  <td style={hucre}>{metin(r[6])}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {ek.length ? <div style={{ fontSize: 11, color: '#4b5563', marginTop: 4 }}>{ek.join(' · ')}</div> : null}
+    </div>
+  )
+}
+
+function BolumBaslik({ children }: { children: ReactNode }) {
+  return <div style={{ fontSize: 10, fontWeight: 900, color: '#6b7280', letterSpacing: 0.5, margin: '8px 0 4px' }}>{children}</div>
+}
+
+function SatisKarti({ sale, cokKart }: { sale: LegacySale; cokKart: boolean }) {
+  const iade = sale.tip === 'IADE'
+  const hizmet = sale.tip === 'HIZMET'
+  const isaret = iade ? -1 : 1
+  const odemeler = sale.payments ?? []
+  const kalan = Number(sale.kalanBorc ?? 0)
+  const baslik = [
+    formatDate(sale.tarih),
+    sale.subeAdi || (sale.subeKodu ? `Şube ${sale.subeKodu}` : null),
+    sale.belgeNo ? `Belge ${sale.belgeNo}` : null,
+    sale.saticiAdi ? `Satıcı: ${sale.saticiAdi}` : null,
+  ].filter(Boolean)
+  return (
+    <div
+      style={{
+        border: `1px solid ${iade ? '#fca5a5' : '#e5e7eb'}`,
+        borderRadius: 10,
+        padding: 10,
+        background: iade ? '#fef2f2' : 'white',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: '#111' }}>
+          {iade ? <span style={{ color: '#b91c1c' }}>İADE · </span> : null}
+          {hizmet ? <span style={{ color: '#1d4ed8' }}>HİZMET / ATÖLYE · </span> : null}
+          {baslik.join(' · ')}
+        </div>
+        <div style={{ fontSize: 13, fontWeight: 900, color: iade ? '#b91c1c' : '#111' }}>
+          {formatMoney(isaret * Number(sale.toplamTutar ?? 0))}
+        </div>
+      </div>
+      {cokKart && sale.kartAdi ? <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2 }}>Kart: {sale.kartAdi}</div> : null}
+
+      {sale.items.length > 0 ? (
+        <>
+          <BolumBaslik>ÜRÜNLER</BolumBaslik>
+          {sale.items.map((item) => (
+            <div key={item.id} style={{ display: 'flex', gap: 8, fontSize: 11, color: '#374151', padding: '2px 0', alignItems: 'baseline' }}>
+              <span style={{ minWidth: 64, fontSize: 9, fontWeight: 800, color: '#92400e' }}>
+                {item.grup ? GRUP_ETIKET[item.grup] ?? item.grup : ''}
+              </span>
+              <span style={{ flex: 1 }}>{item.urunAdi || 'Ürün'}</span>
+              <span style={{ whiteSpace: 'nowrap' }}>{Number(item.miktar ?? 1)} ad</span>
+              <span style={{ whiteSpace: 'nowrap', minWidth: 80, textAlign: 'right' }}>
+                {formatMoney(isaret * Number(item.tutar ?? (Number(item.fiyat ?? 0) * Number(item.miktar ?? 1))))}
+              </span>
+            </div>
+          ))}
+          {Number(sale.iskontoToplam ?? 0) > 0 ? (
+            <div style={{ fontSize: 10, color: '#6b7280', textAlign: 'right', marginTop: 2 }}>
+              (indirim uygulanmış fiyatlar)
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      {sale.notlar ? (
+        <>
+          <BolumBaslik>NOT</BolumBaslik>
+          <div style={{ fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap' }}>{sale.notlar}</div>
+        </>
+      ) : null}
+
+      {sale.recete ? (
+        <>
+          <BolumBaslik>REÇETE</BolumBaslik>
+          <ReceteTablosu rx={sale.recete} />
+        </>
+      ) : null}
+
+      {odemeler.length > 0 ? (
+        <>
+          <BolumBaslik>ÖDEMELER</BolumBaslik>
+          {odemeler.map((o) => {
+            const acik = Number(o.kalan ?? 0)
+            return (
+              <div key={o.id} style={{ display: 'flex', gap: 8, fontSize: 11, color: '#374151', padding: '2px 0', alignItems: 'baseline' }}>
+                <span style={{ flex: 1 }}>
+                  {o.sonradan ? `${formatDate(o.tarih)} · Sonradan tahsilat · ` : ''}
+                  {o.tur}
+                  {o.sonradan && o.kapattigiTur ? ` (${o.kapattigiTur.toLocaleLowerCase('tr-TR')} kapanışı)` : ''}
+                  {o.vadeTarih && !o.sonradan ? ` · vade ${formatDate(o.vadeTarih)}` : ''}
+                  {acik > 0 ? <span style={{ color: '#b91c1c', fontWeight: 700 }}> · açık {formatMoney(acik)}</span> : null}
+                </span>
+                <span style={{ whiteSpace: 'nowrap', minWidth: 80, textAlign: 'right', color: Number(o.tutar) < 0 ? '#b91c1c' : '#111' }}>
+                  {formatMoney(o.tutar)}
+                </span>
+              </div>
+            )
+          })}
+        </>
+      ) : null}
+
+      {kalan > 0 ? (
+        <div style={{ marginTop: 6, fontSize: 12, fontWeight: 900, color: '#b91c1c', textAlign: 'right' }}>
+          Kalan borç: {formatMoney(kalan)}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function LegacyArchiveDetailView({
   detail,
   compact = false,
@@ -277,6 +470,9 @@ export function LegacyArchiveDetailView({
   detail: LegacyCustomerDetail
   compact?: boolean
 }) {
+  const kartlar = detail.kartlar ?? []
+  const cokKart = kartlar.length > 1
+  const borc = Number(detail.toplamKalanBorc ?? 0)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {!compact ? (
@@ -289,6 +485,22 @@ export function LegacyArchiveDetailView({
         </div>
       ) : null}
 
+      {cokKart ? (
+        <div style={{ fontSize: 11, color: '#78716c', background: '#fafaf9', border: '1px solid #e7e5e4', borderRadius: 8, padding: '6px 8px' }}>
+          Bu kişinin Siber'de {kartlar.length} kartı var, hepsi birlikte gösteriliyor:{' '}
+          {kartlar.map((k) => `${k.name}${k.kaynakSube ? ` (${k.kaynakSube})` : ''}`).join(', ')}
+        </div>
+      ) : null}
+
+      {borc > 0 ? (
+        <div style={{ fontSize: 13, fontWeight: 900, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 8, padding: '8px 10px' }}>
+          Siber kaydına göre kapanmamış borç: {formatMoney(borc)}
+          <div style={{ fontSize: 10, fontWeight: 600, color: '#7f1d1d', marginTop: 2 }}>
+            Teslimde ödenecek / açık hesap olarak yazılıp Siber'de kapatılmamış tutar. Ödendiyse Siber'e işlenmemiş olabilir.
+          </div>
+        </div>
+      ) : null}
+
       <div>
         <div style={{ fontSize: 11, fontWeight: 800, color: '#6b7280', marginBottom: 6 }}>SATIŞ GEÇMİŞİ</div>
         {detail.sales.length === 0 ? (
@@ -296,36 +508,25 @@ export function LegacyArchiveDetailView({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {detail.sales.map((sale) => (
-              <div key={sale.id} style={{ border: '1px solid #e5e7eb', borderRadius: 8, padding: 8, background: 'white' }}>
-                <div style={{ fontSize: 12, fontWeight: 800, color: '#111' }}>
-                  {formatDate(sale.tarih)} · {formatMoney(sale.toplamTutar)}
-                  {sale.subeKodu ? ` · Şube ${sale.subeKodu}` : ''}
-                </div>
-                {sale.items.map((item) => (
-                  <div key={item.id} style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-                    {item.urunAdi || 'Ürün'} · {item.miktar ?? '-'} ad · {formatMoney(item.fiyat)}
-                  </div>
-                ))}
-              </div>
+              <SatisKarti key={sale.id} sale={sale} cokKart={cokKart} />
             ))}
           </div>
         )}
       </div>
 
-      <div>
-        <div style={{ fontSize: 11, fontWeight: 800, color: '#6b7280', marginBottom: 6 }}>REÇETE GEÇMİŞİ</div>
-        {detail.prescriptions.length === 0 ? (
-          <div style={{ fontSize: 12, color: '#6b7280' }}>Reçete kaydı yok</div>
-        ) : (
+      {detail.prescriptions.length > 0 ? (
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 800, color: '#6b7280', marginBottom: 6 }}>SADECE REÇETE (satışsız ölçümler)</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {detail.prescriptions.map((rx) => (
-              <div key={rx.id} style={{ fontSize: 12, color: '#374151', border: '1px solid #e5e7eb', borderRadius: 8, padding: 8, background: 'white' }}>
-                <strong>{formatDate(rx.tarih)}</strong> · {rxSummary(rx)}
+              <div key={rx.id} style={{ border: '1px solid #e5e7eb', borderRadius: 8, padding: 8, background: 'white' }}>
+                <div style={{ fontSize: 12, fontWeight: 800, color: '#111', marginBottom: 4 }}>{formatDate(rx.tarih)}</div>
+                <ReceteTablosu rx={rx} />
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      ) : null}
     </div>
   )
 }

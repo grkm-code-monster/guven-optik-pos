@@ -1840,6 +1840,7 @@ model LegacyCustomer {
 
   sales         LegacySale[]
   prescriptions LegacyPrescription[]
+  payments      LegacyPayment[]
 
   @@index([tcKimlikNo])
   @@index([telefon1])
@@ -1855,9 +1856,20 @@ model LegacySale {
   toplamTutar      Decimal?  @db.Decimal(10, 2)
   subeKodu         String?
   importedAt       DateTime  @default(now())
+  // 24.12.2026 — Siber arşivi v2: satış kartının tam bilgisi
+  belgeNo          String?
+  subeAdi          String?
+  tip              String? // SATIS | HIZMET | IADE
+  brutToplam       Decimal?  @db.Decimal(12, 2)
+  iskontoToplam    Decimal?  @db.Decimal(12, 2)
+  saticiAdi        String?
+  kayitKullanici   String?
+  notlar           String?
+  kalanBorc        Decimal?  @db.Decimal(12, 2)
 
   customer LegacyCustomer   @relation(fields: [legacyCustomerId], references: [id])
   items    LegacySaleItem[]
+  payments LegacyPayment[]
 
   @@index([legacyCustomerId])
 }
@@ -1869,6 +1881,11 @@ model LegacySaleItem {
   miktar       Decimal? @db.Decimal(10, 2)
   fiyat        Decimal? @db.Decimal(10, 2)
   importedAt   DateTime @default(now())
+  siberStokHrkDtId Int?
+  grup         String?
+  marka        String?
+  barkod       String?
+  tutar        Decimal? @db.Decimal(12, 2)
 
   sale LegacySale @relation(fields: [legacySaleId], references: [id])
 
@@ -1891,10 +1908,52 @@ model LegacyPrescription {
   near_l_sph       Decimal?  @db.Decimal(5, 2)
   near_l_cyl       Decimal?  @db.Decimal(5, 2)
   importedAt       DateTime  @default(now())
+  r_add            Decimal?  @db.Decimal(5, 2)
+  l_add            Decimal?  @db.Decimal(5, 2)
+  r_pd             String?
+  l_pd             String?
+  r_yukseklik      String?
+  l_yukseklik      String?
+  near_r_aks       Int?
+  near_l_aks       Int?
+  near_r_add       Decimal?  @db.Decimal(5, 2)
+  near_l_add       Decimal?  @db.Decimal(5, 2)
+  near_r_pd        String?
+  near_l_pd        String?
+  uzakCam          String?
+  yakinCam         String?
+  resmi            Boolean?
+  doktor           String?
+  hastane          String?
+  eReceteNo        String?
 
   customer LegacyCustomer @relation(fields: [legacyCustomerId], references: [id])
 
   @@index([legacyCustomerId])
+  @@index([siberStokHrkId])
+}
+
+/// 24.12.2026 — Siber arşivi: satışa ait ödemeler (nakit, kart, SGK, teslimde ödenecek, sonradan tahsilat…)
+model LegacyPayment {
+  id               String    @id @default(cuid())
+  siberCariHrkId   Int       @unique
+  legacyCustomerId String
+  legacySaleId     String?
+  tarih            DateTime?
+  tutar            Decimal   @db.Decimal(12, 2) // + müşteriden alınan, - müşteriye geri ödenen
+  tur              String
+  vadeTarih        DateTime?
+  kalan            Decimal?  @db.Decimal(12, 2) // teslimde ödenecek / açık hesapta Siber'e göre kapanmamış tutar
+  sonradan         Boolean   @default(false)
+  kapattigiTur     String?
+  subeAdi          String?
+  importedAt       DateTime  @default(now())
+
+  customer LegacyCustomer @relation(fields: [legacyCustomerId], references: [id])
+  sale     LegacySale?    @relation(fields: [legacySaleId], references: [id])
+
+  @@index([legacyCustomerId])
+  @@index([legacySaleId])
 }
 
 model ReportTemplate {
