@@ -4486,6 +4486,41 @@ function UrunGirisTab() {
 
   const toplamFark = faturaToplamKdvHaric ? Math.abs(Number(faturaToplamKdvHaric) - hesaplananToplam) : 0
 
+  /** 25.12.2026 — 504/bağlantı kopması: sunucu işi bitirene kadar sonucu bekle (tekrar göndermez) */
+  async function urunGirisGonder(payload: Record<string, unknown>): Promise<{ data: any }> {
+    try {
+      return await adminApi.post('/admin/urun-giris', payload, { timeout: 15 * 60_000 })
+    } catch (e: any) {
+      const st = e?.response?.status
+      const kopma = !e?.response || st === 502 || st === 503 || st === 504 || e?.code === 'ECONNABORTED'
+      if (!kopma && !(st === 409 && e?.response?.data?.calisiyor)) throw e
+      const no = String(payload.girisNo ?? '')
+      const bas = Date.now()
+      while (Date.now() - bas < 20 * 60_000) {
+        setError(`⏳ Büyük giriş — sunucu işi sürdürüyor (${Math.round((Date.now() - bas) / 1000)} sn). Sayfayı kapatmayın, tekrar basmayın; bitince sonuç burada görünecek.`)
+        await new Promise((r) => setTimeout(r, 5000))
+        try {
+          const d = (await adminApi.get(`/admin/urun-giris-durum/${encodeURIComponent(no)}`)).data
+          if (d?.durum === 'BITTI') {
+            if ((d.status ?? 200) >= 400) {
+              const err: any = new Error(d.body?.error ?? 'Kayıt başarısız')
+              err.response = { status: d.status, data: d.body }
+              throw err
+            }
+            return { data: d.body }
+          }
+          if (d?.durum === 'YOK') {
+            throw new Error('Sunucu bu girişin durumunu bilmiyor (sunucu yeniden başlamış olabilir). TEKRAR GÖNDERMEYİN — Bekleyen Faturalar / Odoo\'dan girişin yapılıp yapılmadığını kontrol edin.')
+          }
+        } catch (pe: any) {
+          if (pe?.response || pe?.message?.startsWith('Sunucu bu girişin')) throw pe
+          // durum sorgusu da koptu — beklemeye devam
+        }
+      }
+      throw new Error('20 dakikadır sonuç gelmedi. TEKRAR GÖNDERMEYİN — girişin Odoo\'ya yazılıp yazılmadığını kontrol edin.')
+    }
+  }
+
   async function kaydet() {
     setSaving(true); setError(null)
     if (girisTipi === 'FATURASIZ' && !secilenSirketId) {
@@ -4494,7 +4529,7 @@ function UrunGirisTab() {
       return
     }
     try {
-      const res = await adminApi.post('/admin/urun-giris', {
+      const res = await urunGirisGonder({
         sirketId: secilenSirketId,
         sirketAdi: secilenSirketAdi,
         cariId,

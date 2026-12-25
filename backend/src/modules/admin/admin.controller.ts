@@ -3469,7 +3469,36 @@ async function urunGirisiTamamla(input: {
   return { sonuclar, hatalar };
 }
 
+// 25.12.2026 — büyük girişlerde (607 adet) nginx 60 sn'de 504 veriyor, sunucu işi arka planda bitiriyor.
+// Ekran 504 alınca bu kayıttan sonucu bekler; aynı giriş numarası çalışırken ikinci kez başlatılmaz.
+type UrunGirisIs = { durum: 'CALISIYOR' | 'BITTI'; baslangic: number; status?: number; body?: unknown };
+const urunGirisIsleri = new Map<string, UrunGirisIs>();
+function urunGirisIsTemizle() {
+  const sinir = Date.now() - 6 * 3600_000;
+  for (const [k, v] of urunGirisIsleri) if (v.baslangic < sinir) urunGirisIsleri.delete(k);
+}
+
+router.get('/urun-giris-durum/:girisNo', (req: Request, res: Response) => {
+  const is = urunGirisIsleri.get(String(req.params.girisNo));
+  if (!is) return res.json({ durum: 'YOK' });
+  return res.json({ durum: is.durum, sureSn: Math.round((Date.now() - is.baslangic) / 1000), status: is.status, body: is.body });
+});
+
 router.post('/urun-giris', async (req: Request, res: Response) => {
+  const isAnahtar = String(req.body?.girisNo ?? '').trim();
+  if (isAnahtar) {
+    urunGirisIsTemizle();
+    const onceki = urunGirisIsleri.get(isAnahtar);
+    if (onceki?.durum === 'CALISIYOR') {
+      return res.status(409).json({ success: false, calisiyor: true, error: 'Bu giriş şu anda sunucuda işleniyor — tekrar göndermeyin, birkaç dakika içinde sonuç ekrana gelecek.' });
+    }
+    urunGirisIsleri.set(isAnahtar, { durum: 'CALISIYOR', baslangic: Date.now() });
+    const anaJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      urunGirisIsleri.set(isAnahtar, { durum: 'BITTI', baslangic: urunGirisIsleri.get(isAnahtar)?.baslangic ?? Date.now(), status: res.statusCode, body });
+      try { return anaJson(body); } catch { return res; }
+    }) as typeof res.json;
+  }
   try {
     const {
       sirketId,
