@@ -75,6 +75,13 @@ export async function lotlariHareketlereYaz(opts: {
     gruplar.set(urun, g);
   }
 
+  // Seri takipli ürünler (1 seri no = 1 adet). Lot takipli ürünlerde (lens) aynı lot birden fazla kaleme yazılabilir.
+  const seriTakipli = new Set<number>();
+  if (gruplar.size) {
+    const tr = (await execute('product.product', 'read', [[...gruplar.keys()], ['id', 'tracking']], {}, companyId)) as Array<{ id: number; tracking?: string }>;
+    for (const t of tr) if (t.tracking === 'serial') seriTakipli.add(t.id);
+  }
+
   const satirlar = await satirOku();
   for (const [urun, istenen] of gruplar) {
     const mids = urunHareketleri.get(urun)!;
@@ -101,21 +108,50 @@ export async function lotlariHareketlereYaz(opts: {
     }
 
     // Kaynak (çıkış) tarafı: doğru lotla rezerve satırlar korunur, diğerleri silinir, eksik lotlar eklenir
-    const kalanIstek = [...istenen];
+    // 25.12.2026 — aynı seri no birden fazla kaleme istendiyse (ekrandan aynı lot 3 kez seçilmiş — NG/INT2/00197)
+    // fazlası "herhangi bir boşta lot" sayılır; aynı lot iki satıra yazılıp kabulde "Seri numarası kullanılmaktadır" olmaz.
+    const istenenLot = new Set<number>();
+    const kalanIstek: Array<{ lot?: number; miktar: number; herhangi?: boolean }> = [];
+    for (const x of istenen) {
+      if (x.lot && istenenLot.has(x.lot) && seriTakipli.has(urun)) kalanIstek.push({ miktar: x.miktar, herhangi: true });
+      else { if (x.lot) istenenLot.add(x.lot); kalanIstek.push({ ...x }); }
+    }
     const tut: Array<{ id: number; miktar: number }> = [];
     const sil: number[] = [];
+    const kullanilan = new Set<number>(istenenLot);
     for (const s of mevcut) {
       const lot = s.lot_id ? s.lot_id[0] : undefined;
-      const idx = kalanIstek.findIndex((x) => x.lot === lot); // lotsuz ürün: lotsuz satır korunur
+      const idx = kalanIstek.findIndex((x) => !x.herhangi && x.lot === lot); // lotsuz ürün: lotsuz satır korunur
       if (idx >= 0) {
         tut.push({ id: s.id, miktar: kalanIstek[idx].miktar });
         kalanIstek.splice(idx, 1);
+        continue;
+      }
+      // Herhangi bir lot isteyen kalem varsa Odoo'nun rezerve ettiği (başka kalemin istemediği) lot kullanılır
+      const h = lot && !kullanilan.has(lot) ? kalanIstek.findIndex((x) => x.herhangi) : -1;
+      if (h >= 0) {
+        kullanilan.add(lot!);
+        tut.push({ id: s.id, miktar: kalanIstek[h].miktar });
+        kalanIstek.splice(h, 1);
       } else {
         sil.push(s.id);
       }
     }
     if (sil.length) await execute('stock.move.line', 'unlink', [sil], {}, companyId);
     for (const t of tut) await execute('stock.move.line', 'write', [[t.id], { quantity: t.miktar }], {}, companyId);
+    if (kalanIstek.some((x) => x.herhangi)) {
+      // Rezervasyondan yetmediyse kaynak lokasyonda boşta duran başka lotlar
+      const q = (await execute('stock.quant', 'search_read',
+        [[['product_id', '=', urun], ['location_id', '=', locationId], ['quantity', '>', 0], ['lot_id', '!=', false]]],
+        { fields: ['lot_id', 'quantity', 'reserved_quantity'], limit: 500 }, companyId)) as Array<{ lot_id: [number, string]; quantity: number; reserved_quantity: number }>;
+      for (const x of kalanIstek.filter((y) => y.herhangi)) {
+        const bos = q.find((z) => !kullanilan.has(z.lot_id[0]) && z.reserved_quantity < z.quantity);
+        if (!bos) throw new Error(`Transfer: aynı seri no birden fazla kaleme seçilmiş ve yerine konacak başka seri no yok (ürün #${urun}) — transfer durduruldu`);
+        kullanilan.add(bos.lot_id[0]);
+        x.lot = bos.lot_id[0];
+        x.herhangi = false;
+      }
+    }
     for (const x of kalanIstek) {
       const vals: Record<string, unknown> = {
         move_id: anaMove, picking_id: pickingId, product_id: urun, quantity: x.miktar,
@@ -136,5 +172,9 @@ export async function lotlariHareketlereYaz(opts: {
       const ok = son.some((s) => s.move_id && mids.includes(s.move_id[0]) && s.lot_id && s.lot_id[0] === lot);
       if (!ok) throw new Error(`Transfer satırına istenen lot (#${lot}) yazılamadı — transfer durduruldu`);
     }
+    const lotSay = new Map<number, number>();
+    for (const s of son) if (s.lot_id && s.product_id && seriTakipli.has(s.product_id[0])) lotSay.set(s.lot_id[0], (lotSay.get(s.lot_id[0]) ?? 0) + 1);
+    const cift = [...lotSay].filter(([, n]) => n > 1);
+    if (cift.length) throw new Error(`Transfer: aynı seri no (#${cift[0][0]}) birden fazla satırda — transfer durduruldu`);
   }
 }
