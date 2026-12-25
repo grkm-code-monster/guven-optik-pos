@@ -176,6 +176,23 @@ export default function YeniTransfer({ source = 'pos', defaultLokasyon }: Props)
     const tracking = String(u.tracking ?? 'none')
     const lotNo = String(u.lotNo ?? '').trim()
     const lotId = u.lotId != null ? Number(u.lotId) : null
+    // 25.12.2026 — aynı barkod ikinci kez okutulunca arama hep ilk seri no'yu döndürüyordu; seri takipli üründe
+    // listede zaten olan seri no tekrar eklenmez, boşta duran sıradaki seri no seçilir (NG/INT2/00197).
+    if (tracking === 'serial' && cikisLok && urunler.some((x) => (lotId && x.lotId === lotId) || (lotNo && x.lotNo === lotNo))) {
+      try {
+        const lots = await searchTransferProductLots(Number(u.id), cikisLok, source)
+        const liste = Array.isArray(lots) ? lots : []
+        const bos = liste.find((l) => !urunler.some((x) => (l.lotId != null && x.lotId === Number(l.lotId)) || (l.lotNo && x.lotNo === String(l.lotNo))))
+        if (!bos) {
+          setError(`${u.ad}: ${cikisLok} içinde bu üründen başka seri no yok — hepsi listede.`)
+          return
+        }
+        urunEkle({ ...u, ...bos, ad: u.ad, varyant: u.varyant || bos.varyant })
+      } catch (e: unknown) {
+        setError(extractApiErrorMessage(e, 'Lot listesi alınamadı'))
+      }
+      return
+    }
     if (tracking !== 'none' && !lotNo && !(lotId && Number.isFinite(lotId))) {
       if (!cikisLok) {
         setError('Önce çıkış lokasyonu seçin.')
