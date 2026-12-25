@@ -5760,12 +5760,19 @@ function UrunGirisTab() {
                           style={{ width: '100%', padding: '6px 10px', backgroundColor: s.eslesti ? '#f0fdf4' : '#fefce8', border: `1px solid ${s.eslesti ? '#86efac' : '#fde68a'}`, borderRadius: 6, fontSize: 12, fontWeight: s.eslesti ? 700 : 400, color: s.eslesti ? '#166534' : '#92400e', cursor: 'pointer', textAlign: 'left', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
                           {s.eslesti ? `✓ ${s.bizimUrunAdi}` : '🔍 Odoo\'dan Seç...'}
                         </button>
+                        {s.eslesti && (s.varyantEtiketi || s.bizimUrunBarkod) ? (
+                          <div style={{ marginTop: 3, fontSize: 11, fontWeight: 700, color: '#166534' }}>
+                            {s.varyantEtiketi ? `Varyant: ${s.varyantEtiketi}` : ''}{s.varyantEtiketi && s.bizimUrunBarkod ? ' · ' : ''}{s.bizimUrunBarkod ? `Barkod: ${s.bizimUrunBarkod}` : ''}
+                          </div>
+                        ) : null}
                         {!s.eslesti && oneriMap[s.id]?.length ? (
                           <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 3 }}>
                             {oneriMap[s.id].map((o, oi) => (
                               <button key={oi} type="button" title={o.aciklama} onClick={() => oneriUygula(s.id, o)}
-                                style={{ textAlign: 'left', padding: '3px 7px', borderRadius: 6, fontSize: 11, cursor: 'pointer', border: `1px solid ${o.kaynak === 'HAFIZA' ? '#86efac' : '#e5e7eb'}`, backgroundColor: o.kaynak === 'HAFIZA' ? '#f0fdf4' : '#f9fafb', color: o.kaynak === 'HAFIZA' ? '#166534' : '#374151', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
+                                style={{ textAlign: 'left', padding: '3px 7px', borderRadius: 6, fontSize: 11, cursor: 'pointer', border: `1px solid ${o.kaynak === 'HAFIZA' ? '#86efac' : '#e5e7eb'}`, backgroundColor: o.kaynak === 'HAFIZA' ? '#f0fdf4' : '#f9fafb', color: o.kaynak === 'HAFIZA' ? '#166534' : '#374151', overflow: 'hidden', whiteSpace: 'normal' }}>
                                 {o.kaynak === 'HAFIZA' ? '💡 Bu mu? ' : '≈ '}{o.urunAdi}
+                                {o.varyantEtiketi ? <b> — {o.varyantEtiketi}</b> : null}
+                                {o.barkod ? <span style={{ color: '#6b7280' }}> · {o.barkod}</span> : null}
                               </button>
                             ))}
                           </div>

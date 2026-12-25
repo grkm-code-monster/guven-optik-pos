@@ -6448,18 +6448,21 @@ router.get('/urun-varyanlar/:templateId', async (req, res) => {
     const templateId = Number(req.params.templateId)
     if (!templateId) return res.status(400).json({ error: 'templateId zorunlu' })
 
+    // 25.12.2026 — limit 100 kaldırıldı: 100'den fazla varyantlı şablonlarda (HAWK GÜNEŞ 182) yeni açılan
+    // varyantlar listede hiç çıkmıyordu. Nitelik değerleri de tek seferde okunuyor (varyant başına çağrı yok).
     const varyantlar = await execute('product.product', 'search_read',
       [[['product_tmpl_id', '=', templateId], ['active', '=', true]]],
-      { fields: ['id', 'name', 'default_code', 'barcode', 'combination_indices', 'product_template_attribute_value_ids'], limit: 100 })
+      { fields: ['id', 'name', 'default_code', 'barcode', 'combination_indices', 'product_template_attribute_value_ids'], limit: 5000 })
 
-    // Nitelik değerlerini çek
+    const tumAttrIds = [...new Set((varyantlar as any[]).flatMap((v) => v.product_template_attribute_value_ids ?? []))]
+    const tumAttr = tumAttrIds.length
+      ? await execute('product.template.attribute.value', 'read', [tumAttrIds], { fields: ['id', 'name', 'attribute_id'] }) as any[]
+      : []
+    const attrMap = new Map(tumAttr.map((a) => [a.id, a]))
+
     const sonuclar = []
     for (const v of varyantlar) {
-      const attrVals = v.product_template_attribute_value_ids?.length > 0
-        ? await execute('product.template.attribute.value', 'read',
-            [v.product_template_attribute_value_ids],
-            { fields: ['id', 'name', 'attribute_id'] })
-        : []
+      const attrVals = (v.product_template_attribute_value_ids ?? []).map((id: number) => attrMap.get(id)).filter(Boolean)
 
       sonuclar.push({
         id: v.id,
