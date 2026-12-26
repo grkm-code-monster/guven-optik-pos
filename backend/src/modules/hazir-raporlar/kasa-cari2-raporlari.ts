@@ -220,7 +220,7 @@ export async function borcYaslandirma(f: Filtre): Promise<RaporSonuc> {
       branchId: true,
       customerId: true,
       customer: { select: { name: true, phone: true } },
-      payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+      payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
     },
   });
   const sb = await subeler();

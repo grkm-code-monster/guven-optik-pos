@@ -1,5 +1,6 @@
 /** 17.11.2026 — Hazır Raporlar Faz 2: Kurum Satışları, Fatura Kontrol, Prim, Satış Yoğunluğu */
 import { prisma } from '../../database/prisma';
+import { acikHesapKalani } from '../openaccount/acik-hesap-hesap';
 import { GECERSIZ_SATIS, GUN_MS, aralik, kullanicilar, sayi, subeFiltresi, subeler, trGun, trSaat, yuvarla } from './ortak';
 import type { Filtre, Kolon, RaporSonuc, Satir } from './tipler';
 
@@ -252,16 +253,8 @@ export async function faturaKontrol(f: Filtre): Promise<RaporSonuc> {
 
 // ───────────────────────── Prim Raporu ─────────────────────────
 
-/** Satış ekranındaki açık hesap kalanıyla aynı hesap */
-function acikKalan(pays: { paymentType: string; grossAmount: unknown; createdAt: Date }[]): number {
-  const acik = pays.filter((p) => p.paymentType === 'OPEN_ACCOUNT');
-  const toplam = acik.reduce((a, p) => a + sayi(p.grossAmount), 0);
-  if (!toplam) return 0;
-  const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
-  // 22.12.2026 — sadece tahsilat türleri borcu kapatır
-  const kapanan = pays.filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk).reduce((a, p) => a + sayi(p.grossAmount), 0);
-  return Math.max(0, toplam - kapanan);
-}
+/** 26.12.2026 — tek ortak hesap (openaccount/acik-hesap-hesap.ts) */
+const acikKalan = acikHesapKalani;
 
 export async function primRaporu(f: Filtre): Promise<RaporSonuc> {
   const r = aralik(f);
@@ -277,7 +270,7 @@ export async function primRaporu(f: Filtre): Promise<RaporSonuc> {
       userId: true,
       branchId: true,
       netTotal: true,
-      payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+      payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
     },
   });
   const m = new Map<string, { satis: number; ciro: number; acik: number; duzeltme: number; subeler: Map<string, number> }>();

@@ -7,6 +7,7 @@ import { calculateCommission } from '../payments/commission.service';
 import { execute } from '../odoo/odoo.service';
 import { faturaAlacakHesabi, faturaSirketi, odooTahsilatOlustur, odooTahsilatiFaturayaBagla, tahsilatYevmiyesi } from '../odoo/odoo-tahsilat';
 import { createManuelTahsilat, listManuelTahsilat } from './manuel-tahsilat.service';
+import { acikHesapDurumu, type AcikHesapOdeme } from './acik-hesap-hesap';
 
 // 05.11.2026 — CİRO DÜZELTME: açık hesap borcundan sonradan verilen indirim. Nakit/kart/kurum
 // DEĞİL; müşterinin borcunu kapatır, o günün vergi hariç cirosundan aynen düşülür. Sadece
@@ -34,37 +35,10 @@ function normalizePaymentType(raw: string): PaymentType {
   return t as PaymentType;
 }
 
-// 22.12.2026 — açık hesabı sadece tahsilat türleri kapatır (nakit/kart/havale/ciro düzeltme). SGK/Vakıf/E-ticaret satışın kendi ödemesidir;
-  // aynı saniyede ms farkla açık hesaptan sonra yazılınca borçtan düşülüyordu (ör. 500 TL borç 371,82 görünüyordu).
-const TAHSILAT_TURLERI: PaymentType[] = [PaymentType.CASH, PaymentType.CARD, PaymentType.TRANSFER, PaymentType.CIRO_DUZELTME];
-
-function saleBalances(
-  payments: { paymentType: PaymentType; grossAmount: Prisma.Decimal; createdAt: Date }[],
-) {
-  // Borç: OPEN_ACCOUNT ödemeleri
-  const openAccountTotal = payments
-    .filter((p) => p.paymentType === PaymentType.OPEN_ACCOUNT)
-    .reduce((acc, p) => acc + Number(p.grossAmount), 0);
-
-  if (openAccountTotal === 0) return { openAccountTotal: 0, paidTotal: 0, remaining: 0 };
-
-  // OPEN_ACCOUNT'un en erken tarihi
-  const firstOpenDate = payments
-    .filter((p) => p.paymentType === PaymentType.OPEN_ACCOUNT)
-    .map((p) => p.createdAt)
-    .sort((a, b) => a.getTime() - b.getTime())[0];
-
-  // Kapatma ödemeleri: OPEN_ACCOUNT tarihinden SONRA yapılan CASH/CARD/TRANSFER
-  const closedAmount = payments
-    .filter(
-      (p) =>
-        TAHSILAT_TURLERI.includes(p.paymentType) &&
-        p.createdAt > firstOpenDate,
-    )
-    .reduce((acc, p) => acc + Number(p.grossAmount), 0);
-
-  const remaining = Math.max(0, openAccountTotal - closedAmount);
-  return { openAccountTotal, paidTotal: closedAmount, remaining };
+// 26.12.2026 — hesap tek yerde (acik-hesap-hesap.ts): tahsilat = acikHesapTahsilati işaretli ödemeler, saat sırasına bakılmaz
+function saleBalances(payments: AcikHesapOdeme[]) {
+  const d = acikHesapDurumu(payments);
+  return { openAccountTotal: d.toplam, paidTotal: d.odenen, remaining: d.kalan };
 }
 
 type OdooInvoiceRow = { id: number; state: string; name: string; payment_state?: string };
@@ -168,7 +142,7 @@ async function fetchCustomerOpenSales(customerId: string): Promise<OpenSaleRow[]
       payments: { some: { paymentType: PaymentType.OPEN_ACCOUNT } },
     },
     include: {
-      payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+      payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
       _count: { select: { items: { where: { status: { not: 'VOID' } } } } },
     },
     orderBy: { createdAt: 'asc' },
@@ -303,6 +277,8 @@ async function applyOpenAccountPayment(
       commissionAmount,
       aciklama: temizNot,
       createdByUserId: userId,
+      // 26.12.2026: Açık Hesap ekranından girilen ödeme = borcu kapatan tahsilat (kalan borç bu işarete göre)
+      acikHesapTahsilati: true,
       // 06.11.2026: tahsilat parayı ALAN şubenin kasasına yazılır (ör. GVN1 satışının borcu
       // GVN2'de ödendiyse GVN2). Ciro düzeltme satışın şubesinde kalır (null).
       tahsilatBranchId: isCiroDuzeltme ? null : (userBranchId || sale.branchId),
@@ -377,7 +353,7 @@ router.get('/', async (req: Request, res: Response) => {
       },
       include: {
         customer: { select: { id: true, name: true, phone: true } },
-        payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+        payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
       },
       orderBy: { createdAt: 'desc' },
     });

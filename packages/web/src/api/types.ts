@@ -118,6 +118,8 @@ export interface Payment {
   netAmount: string
   bankId?: string
   installment?: number
+  /** 26.12.2026 — Açık Hesap ekranından girilen, borcu kapatan tahsilat */
+  acikHesapTahsilati?: boolean
 }
 
 export interface DailyReport {

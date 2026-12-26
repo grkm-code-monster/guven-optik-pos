@@ -1,20 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma';
 import { GECERSIZ_SATIS, GUN_MS, ODEME_ADI, aralik, buyuk, sayi, subeFiltresi, subeler, trGun, trSaat, yuvarla } from './ortak';
+import { acikHesapDurumu } from '../openaccount/acik-hesap-hesap';
 import { RaporHatasi, type Filtre, type RaporSonuc, type Satir } from './tipler';
 
-/** Satış detayındaki açık hesap kalanıyla aynı hesap (sale.service acikHesapKalan) */
-export function acikHesapDurumu(pays: { paymentType: string; grossAmount: unknown; createdAt: Date }[]) {
-  const acik = pays.filter((p) => p.paymentType === 'OPEN_ACCOUNT');
-  const toplam = acik.reduce((a, p) => a + sayi(p.grossAmount), 0);
-  if (!toplam) return { toplam: 0, odenen: 0, kalan: 0, sonOdeme: null as Date | null, ilk: null as Date | null };
-  const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
-  // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
-  const sonra = pays.filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk);
-  const odenen = sonra.reduce((a, p) => a + sayi(p.grossAmount), 0);
-  const sonOdeme = sonra.length ? new Date(Math.max(...sonra.map((p) => p.createdAt.getTime()))) : null;
-  return { toplam, odenen, kalan: Math.max(0, yuvarla(toplam - odenen)), sonOdeme, ilk: new Date(ilk) };
-}
+/** 26.12.2026 — tek ortak hesap (openaccount/acik-hesap-hesap.ts); kasa-cari2 de buradan alır */
+export { acikHesapDurumu };
 
 // ───────────────────────── Açık Hesap Kalan ─────────────────────────
 
@@ -45,7 +36,7 @@ export async function acikHesapKalan(f: Filtre): Promise<RaporSonuc> {
       netTotal: true,
       customerId: true,
       customer: { select: { name: true, phone: true } },
-      payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+      payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
     },
   });
   const sb = await subeler();

@@ -1,3 +1,4 @@
+import { acikHesapKalani } from '../openaccount/acik-hesap-hesap';
 import {
   CashMovementType,
   ItemStatus,
@@ -1421,7 +1422,7 @@ export async function getSales(branchId: string | null, filters?: any) {
       _count: { select: { items: true } },
       user: { select: { id: true, name: true } },
       // 14.11.2026 — listede "açık hesap kalan" gösterimi için (sadece tür/tutar/tarih)
-      payments: { select: { paymentType: true, grossAmount: true, createdAt: true } },
+      payments: { select: { paymentType: true, grossAmount: true, createdAt: true, acikHesapTahsilati: true } },
     },
     orderBy: { createdAt: 'desc' },
     // Arama (q) yapılırken sonuç sayısı sınırlanmaz — eşleşen TÜM satışlar döner.
@@ -1460,19 +1461,8 @@ export async function getSales(branchId: string | null, filters?: any) {
     }, active[0].status);
   }
 
-  // 14.11.2026 — satış detayındaki openAccountRemaining ile aynı hesap: açık hesap toplamı −
-  // ilk açık hesap kaydından SONRA gelen diğer ödemeler (tahsilatlar).
-  function acikHesapKalan(pays: { paymentType: string; grossAmount: unknown; createdAt: Date }[]): number {
-    const acik = pays.filter((p) => p.paymentType === 'OPEN_ACCOUNT');
-    const toplam = acik.reduce((a, p) => a + Number(p.grossAmount), 0);
-    if (!toplam) return 0;
-    const ilk = Math.min(...acik.map((p) => p.createdAt.getTime()));
-    const kapanan = pays
-      // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
-      .filter((p) => ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) && p.createdAt.getTime() > ilk)
-      .reduce((a, p) => a + Number(p.grossAmount), 0);
-    return Math.max(0, Math.round((toplam - kapanan) * 100) / 100);
-  }
+  // 26.12.2026 — tek ortak hesap (openaccount/acik-hesap-hesap.ts): tahsilat işaretine göre, saat sırasına bakılmaz
+  const acikHesapKalan = acikHesapKalani;
 
   return sales.map((s) => ({
     ...s,

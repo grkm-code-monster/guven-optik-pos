@@ -174,25 +174,17 @@ function paymentTypeLabel(t: string) {
   return map[t] ?? t
 }
 
+// 26.12.2026 — backend openaccount/acik-hesap-hesap.ts ile AYNI kural: borç = açık hesap ödemeleri,
+// tahsilat = acikHesapTahsilati işaretli ödemeler (Açık Hesap ekranından girilenler). Saat sırasına bakılmaz.
 function openAccountRemaining(payments: any[]) {
-  const openPayments = payments.filter((p) => p.paymentType === 'OPEN_ACCOUNT')
-  const openAccountTotal = openPayments.reduce((acc, p) => acc + Number(p.grossAmount), 0)
-  if (openAccountTotal === 0) return 0
-
-  const firstOpenDate = openPayments
-    .map((p) => new Date(p.createdAt))
-    .sort((a, b) => a.getTime() - b.getTime())[0]
-
-  const closedAmount = payments
-    .filter(
-      (p) =>
-        // 22.12.2026 — sadece tahsilat türleri borcu kapatır (SGK/Vakıf/E-ticaret satışın kendi ödemesi)
-        ['CASH', 'CARD', 'TRANSFER', 'CIRO_DUZELTME'].includes(p.paymentType) &&
-        new Date(p.createdAt).getTime() > firstOpenDate.getTime(),
-    )
+  const openAccountTotal = payments
+    .filter((p) => p.paymentType === 'OPEN_ACCOUNT')
     .reduce((acc, p) => acc + Number(p.grossAmount), 0)
-
-  return Math.max(0, openAccountTotal - closedAmount)
+  if (openAccountTotal === 0) return 0
+  const closedAmount = payments
+    .filter((p) => p.paymentType !== 'OPEN_ACCOUNT' && p.acikHesapTahsilati === true)
+    .reduce((acc, p) => acc + Number(p.grossAmount), 0)
+  return Math.max(0, Math.round((openAccountTotal - closedAmount) * 100) / 100)
 }
 
 const PDF_DURUM_LABEL: Record<string, string> = {
@@ -1191,7 +1183,17 @@ export default function SaleDetailPage() {
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                    {paymentTypeBadge(p.paymentType)}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {paymentTypeBadge(p.paymentType)}
+                      {p.acikHesapTahsilati ? (
+                        <span
+                          title="Açık hesap borcuna sonradan yapılan ödeme (Açık Hesap ekranından girildi)"
+                          style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}
+                        >
+                          Açık hesap tahsilatı
+                        </span>
+                      ) : null}
+                    </div>
                     <div style={{ fontWeight: 900, fontSize: 16 }}>{money(p.grossAmount)}</div>
                   </div>
                   <div style={{ color: '#9ca3af', marginTop: 4, fontSize: 12 }}>{fmtDate(p.createdAt)}</div>

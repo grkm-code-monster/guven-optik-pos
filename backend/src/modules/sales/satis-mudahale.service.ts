@@ -208,7 +208,7 @@ async function odemePlanla(saleId: string, paymentId: string, yeniler: YeniOdeme
   if (Math.abs(toplam - eskiTutar) > 0.005) engeller.push(`Yeni ödemelerin toplamı (${tl(toplam)}) eski ödemeye (${tl(eskiTutar)}) eşit olmalı — satış toplamı değişmez.`);
 
   if (pay.paymentType === PaymentType.OPEN_ACCOUNT) {
-    const sonradan = sale.payments.filter((x) => x.id !== pay.id && ([PaymentType.CASH, PaymentType.CARD, PaymentType.TRANSFER, PaymentType.CIRO_DUZELTME] as PaymentType[]).includes(x.paymentType) && x.createdAt.getTime() > pay.createdAt.getTime()); // 22.12.2026 — sadece tahsilatlar
+    const sonradan = sale.payments.filter((x) => x.id !== pay.id && x.acikHesapTahsilati); // 26.12.2026 — açık hesap tahsilatı işaretliler (saat sırasına bakılmaz)
     if (sonradan.length) engeller.push(`Bu açık hesaba sonradan ${sonradan.length} tahsilat girilmiş (${sonradan.map((x) => `${TUR_AD[x.paymentType]} ${tl(Number(x.grossAmount))}`).join(', ')}) — çift ödeme olmaması için önce o tahsilatları düzeltin.`);
   }
   const tahsilatSube = pay.tahsilatBranchId ?? sale.branchId;
@@ -408,7 +408,7 @@ export async function odemeDuzeltUygula(saleId: string, paymentId: string, yenil
       const yeniIdler: string[] = [pay.id];
       for (const y of diger) {
         const r = await tx.payment.create({
-          data: { saleId, ...veri(y), aciklama: not, createdByUserId: userId, tahsilatBranchId: pay.tahsilatBranchId },
+          data: { saleId, ...veri(y), aciklama: not, createdByUserId: userId, tahsilatBranchId: pay.tahsilatBranchId, acikHesapTahsilati: pay.acikHesapTahsilati && y.tur !== PaymentType.OPEN_ACCOUNT },
         });
         yeniIdler.push(r.id);
       }
@@ -476,8 +476,15 @@ async function tarihPlanla(saleId: string, g: TarihGirdi) {
   if (yeniAn.getTime() === sale.createdAt.getTime()) engeller.push('Yeni tarih/saat eskisiyle aynı.');
 
   // taşınacak ödemeler
-  const tasinan = sale.payments.filter((p) => g.odemeIdler.includes(p.id));
-  if (tasinan.length !== g.odemeIdler.length) throw mudahaleHatasi('Seçilen ödemelerden biri bu satışa ait değil.');
+  const secilen = sale.payments.filter((p) => g.odemeIdler.includes(p.id));
+  if (secilen.length !== g.odemeIdler.length) throw mudahaleHatasi('Seçilen ödemelerden biri bu satışa ait değil.');
+  // 26.12.2026 — satışta (kasada) AYNI ANDA alınan ödemeler (peşinat + açık hesap + SGK…) birlikte taşınır ve
+  // aynı saate yazılır. Önceden sadece seçilen taşınıyordu; nakit kasa saatine çekilince açık hesaptan sonraya
+  // düşüyor, açık hesap da kasa raporunun dışında kalıyordu (GVNS-20261216-GVN6-00003).
+  const secilenAnlar = new Set(secilen.map((p) => p.createdAt.getTime()));
+  const tasinan = sale.payments.filter((p) => g.odemeIdler.includes(p.id) || (!p.acikHesapTahsilati && secilenAnlar.has(p.createdAt.getTime())));
+  const eklenen = tasinan.filter((p) => !g.odemeIdler.includes(p.id));
+  if (eklenen.length) uyarilar.push(`Satışta birlikte alındığı için bunlar da taşınır: ${eklenen.map((p) => `${TUR_AD[p.paymentType]} ${tl(Number(p.grossAmount))}`).join(', ')}`);
   for (const p of tasinan) if (gunTR(p.createdAt) < KILIT_GUN) engeller.push(`${TUR_AD[p.paymentType]} ${tl(Number(p.grossAmount))} ödemesi Ekim ve öncesinde — taşınamaz.`);
 
   // vardiya: satışın yeni gününde şubede açılmış kasa
@@ -501,6 +508,11 @@ async function tarihPlanla(saleId: string, g: TarihGirdi) {
     }
     odemeler.push({ pay: p, an, shift, eskiShift });
   }
+  // 26.12.2026 — aynı anda alınmış ödemeler yeni yerinde de aynı anda olsun: nakdin kasa saatine çekilmiş anı esas alınır
+  for (const o of odemeler) {
+    const nakit = odemeler.find((x) => x.pay.paymentType === PaymentType.CASH && x.pay.createdAt.getTime() === o.pay.createdAt.getTime());
+    if (nakit && o !== nakit) o.an = nakit.an;
+  }
   const hareketler = nakitVar
     ? await prisma.cashMovement.findMany({ where: { description: `SALE_CASH_PAYMENT:${saleId}`, type: CashMovementType.CASH_IN } })
     : [];
@@ -523,7 +535,7 @@ async function tarihPlanla(saleId: string, g: TarihGirdi) {
   satirlar.push(`Satış tarihi: ${trYaz(sale.createdAt)} → ${trYaz(yeniAn)}`);
   if (v && v.shift.id !== sale.shiftId) satirlar.push(`Satış ${trYaz(v.shift.openedAt).slice(0, 10)} kasasına (vardiyasına) taşınır.`);
   for (const o of odemeler) satirlar.push(`Ödeme: ${TUR_AD[o.pay.paymentType]} ${tl(Number(o.pay.grossAmount))} ${trYaz(o.pay.createdAt)} → ${trYaz(o.an)}`);
-  const kalan = sale.payments.filter((p) => !g.odemeIdler.includes(p.id));
+  const kalan = sale.payments.filter((p) => !tasinan.includes(p));
   for (const p of kalan) satirlar.push(`Değişmez: ${TUR_AD[p.paymentType]} ${tl(Number(p.grossAmount))} ${trYaz(p.createdAt)}`);
   satirlar.push(...vardiyaSatirlari(vardiya, uyarilar));
   if (odoo.so) satirlar.push(`Odoo sipariş ${odoo.so.name}: tarih ${String(odoo.so.date_order).slice(0, 10)} → ${g.tarih}`);
