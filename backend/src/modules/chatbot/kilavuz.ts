@@ -145,10 +145,25 @@ Bulamıyorsanız:
   },
   {
     id: 'musteriler',
-    baslik: 'Müşteriler ve Müşteri Satış Detayları',
+    baslik: 'Müşteriler, müşteri bilgisi/isim değiştirme ve Müşteri Satış Detayları',
     yollar: ['/musteriler', '/musteri-satis-detaylari'],
     icerik: `
-- "Müşteriler": ad, telefon veya TC ile (en az 3 karakter) arayın. Müşteri kartında bilgiler (Ad Soyad*, Telefon*, TC, doğum tarihi, e-posta, not) güncellenir; "Satışları Gör" müşterinin satışlarını açar.
+- "Müşteriler": ad, telefon veya TC ile (en az 3 karakter) arayın. "Satışları Gör" müşterinin satışlarını açar.
+- MÜŞTERİ BİLGİSİ DEĞİŞTİRME (isim/ad soyad düzeltme, soyadı değişikliği, telefon, TC, doğum tarihi, e-posta, adres, not) — iki yoldan yapılır:
+  A) "Müşteriler" ekranından:
+   1. Sol menüde "Satışlar" altındaki "Müşteriler"e girin.
+   2. Arama kutusuna müşterinin adını, telefonunu veya TC'sini yazın (en az 3 karakter).
+   3. Müşteri kartında "Düzenle"ye basın.
+   4. Değiştirmek istediğiniz alanı düzeltin: Ad Soyad*, Telefon*, TC Kimlik No, Doğum Tarihi, E-posta, Not (* zorunlu).
+   5. "Kaydet"e basın. Vazgeçmek için "İptal".
+  B) Satış yaparken (Yeni Satış → "Müşteri" adımı):
+   1. Müşteriyi arayıp seçin.
+   2. Müşteri bilgilerinin altındaki "Bilgileri Güncelle"ye basın.
+   3. Açılan pencerede Ad Soyad*, Telefon*, TC Kimlik, Doğum Tarihi, E-posta, Adres, İl, İlçe, Not alanlarını düzeltin.
+   4. "Kaydet"e basın.
+  - Telefon değiştirildiyse yanındaki "KVK Sorgula" ile KVK onayı yeniden alınır.
+  - Değişiklik müşteri kartına yazılır; programdaki satışlarında yeni bilgi görünür. Kesilmiş e-fatura/e-arşiv belgeleri değişmez.
+  - Aynı kişinin iki ayrı kartı varsa (mükerrer kayıt) kartları personel birleştiremez; yöneticiye bildirin.
 - "Müşteri Satış Detayları": tüm şubelerde satış kalemlerini arar (örn. Varilux, 1.67, lot no). Filtreler: Hepsi, Firmaya siparişi olanlar, Firma ürün adı eksik olanlar. "⬇ Excel" ile dışa aktarılır.`,
   },
   {
