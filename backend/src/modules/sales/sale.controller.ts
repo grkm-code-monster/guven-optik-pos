@@ -770,10 +770,11 @@ const MudahaleFiyatInput = z.object({
     taksit: z.number().int().min(1).max(36).nullish(),
   }).nullish(),
   farkAzaltPaymentId: z.string().nullish(),
+  farkAlinmadi: z.boolean().optional(), // 26.12.2026 — fark zaten hiç alınmamıştı (kayda geçmemiş indirim)
   sebep: z.string().trim().max(300).optional(),
 });
 const fiyatRota = mudahaleRota(MudahaleFiyatInput, (req, b, uygula) => {
-  const g = { kalemler: b.kalemler, farkEkle: b.farkEkle ?? null, farkAzaltPaymentId: b.farkAzaltPaymentId ?? null };
+  const g = { kalemler: b.kalemler, farkEkle: b.farkEkle ?? null, farkAzaltPaymentId: b.farkAzaltPaymentId ?? null, farkAlinmadi: b.farkAlinmadi === true };
   return uygula ? mudahale.fiyatDuzeltUygula(req.params.id, g, b.sebep.trim(), req.user!.userId) : mudahale.fiyatDuzeltPlan(req.params.id, g);
 });
 router.post('/:id/mudahale/fiyat/onizle', authorize(Role.ADMIN), fiyatRota);
@@ -800,10 +801,11 @@ const MudahaleKalemInput = z.object({
     bankId: z.string().nullish(), posDeviceId: z.string().nullish(), taksit: z.number().int().min(1).max(36).nullish(),
   }).nullish(),
   farkAzaltPaymentId: z.string().nullish(),
+  farkAlinmadi: z.boolean().optional(), // 26.12.2026 — fark zaten hiç alınmamıştı (kayda geçmemiş indirim)
   sebep: z.string().trim().max(300).optional(),
 });
 const kalemRota = mudahaleRota(MudahaleKalemInput, (req, b, uygula) => {
-  const g = { islemler: b.islemler, farkEkle: b.farkEkle ?? null, farkAzaltPaymentId: b.farkAzaltPaymentId ?? null };
+  const g = { islemler: b.islemler, farkEkle: b.farkEkle ?? null, farkAzaltPaymentId: b.farkAzaltPaymentId ?? null, farkAlinmadi: b.farkAlinmadi === true };
   return uygula ? mudahale.kalemDuzeltUygula(req.params.id, g, b.sebep.trim(), req.user!.userId) : mudahale.kalemDuzeltPlan(req.params.id, g);
 });
 router.post('/:id/mudahale/kalem/onizle', authorize(Role.ADMIN), kalemRota);

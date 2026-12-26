@@ -892,6 +892,9 @@ export type FiyatGirdi = {
   kalemler: FiyatKalemGirdi[];
   farkEkle?: YeniOdemeGirdi | null;
   farkAzaltPaymentId?: string | null;
+  /** 26.12.2026 — satış toplamı düşerken: fark zaten hiç alınmamıştı (satışta ödemeler satış tutarından eksik girilmiş,
+   *  indirim kayda geçmemiş). Ödemelere dokunulmaz; sadece ödemeler o kadar eksikse kabul edilir. */
+  farkAlinmadi?: boolean;
 };
 
 type OdooSoSatir = { id: number; product_id: [number, string]; price_unit: number; discount: number; tax_id: number[]; product_uom_qty: number; price_total: number; invoice_lines: number[] };
@@ -992,6 +995,15 @@ async function fiyatPlanla(saleId: string, g: FiyatGirdi) {
         satirlar.push(`YENİ ödeme: ${TUR_AD[ekle.tur]} ${tl(ekle.tutar)} — ${trYaz(ekle.an)}${ekle.bankAd ? ` — ${ekle.bankAd}` : ''}${ekle.taksit ? ` — ${ekle.taksit} taksit` : ''}`);
         if (ekle.shift) vardiyaEtkiEkle(vardiya, ekle.shift, ekle.tutar);
       }
+    }
+  } else if (fark < -0.005 && g.farkAlinmadi) {
+    // Satışta alınanlar: Açık Hesap tahsilatları hariç tüm ödemeler (açık hesap = müşterinin borcu, satışı karşılar)
+    const satistaAlinan = yuvarla(sale.payments.filter((p) => !p.acikHesapTahsilati).reduce((a, p) => a + Number(p.grossAmount), 0));
+    const eksik = yuvarla(eskiToplam - satistaAlinan);
+    if (eksik + 0.005 < -fark) engeller.push(`Satışta alınan ödemeler (${tl(satistaAlinan)}) satış tutarından sadece ${tl(Math.max(0, eksik))} eksik — ${tl(-fark)} "alınmamıştı" denemez; düşülecek ödemeyi seçin.`);
+    else {
+      satirlar.push(`Ödemelere dokunulmaz: satışta alınan ${tl(satistaAlinan)}, satış ${tl(eskiToplam)} → ${tl(-fark)} hiç alınmamıştı (kayda geçmemiş indirim).`);
+      if (eksik - -fark > 0.005) uyarilar.push(`Düzeltmeden sonra da ${tl(yuvarla(eksik + fark))} eksik kalır.`);
     }
   } else if (fark < -0.005) {
     const pay = sale.payments.find((p) => p.id === g.farkAzaltPaymentId);
@@ -1266,7 +1278,7 @@ export type KalemIslem =
   | { tip: 'CIKAR'; itemId: string }
   | { tip: 'DEGISTIR'; itemId: string; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number }
   | { tip: 'EKLE'; productId: number; lotId?: number | null; unitPrice: number; discount: number; taxRate: number; qty?: number };
-export type KalemGirdi = { islemler: KalemIslem[]; farkEkle?: YeniOdemeGirdi | null; farkAzaltPaymentId?: string | null };
+export type KalemGirdi = { islemler: KalemIslem[]; farkEkle?: YeniOdemeGirdi | null; farkAzaltPaymentId?: string | null; farkAlinmadi?: boolean };
 
 const posAd = (dn: string) => { const m = String(dn).match(/^(.*?)\s*\((.*)\)\s*$/); return m ? [m[1].trim(), ...m[2].split(',').map((x) => x.trim())].join(' / ') : String(dn); };
 
@@ -1445,6 +1457,15 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
     else {
       ekle = await yeniOdemeHazirla(sale, { ...g.farkEkle, tutar: fark }, saatTR(new Date()), engeller, uyarilar);
       if (ekle) { satirlar.push(`YENİ ödeme: ${TUR_AD[ekle.tur]} ${tl(ekle.tutar)} — ${trYaz(ekle.an)}${ekle.bankAd ? ` — ${ekle.bankAd}` : ''}`); if (ekle.shift) vardiyaEtkiEkle(vardiya, ekle.shift, ekle.tutar); }
+    }
+  } else if (fark < -0.005 && g.farkAlinmadi) {
+    // Satışta alınanlar: Açık Hesap tahsilatları hariç tüm ödemeler (açık hesap = müşterinin borcu, satışı karşılar)
+    const satistaAlinan = yuvarla(sale.payments.filter((p) => !p.acikHesapTahsilati).reduce((a, p) => a + Number(p.grossAmount), 0));
+    const eksik = yuvarla(eskiToplam - satistaAlinan);
+    if (eksik + 0.005 < -fark) engeller.push(`Satışta alınan ödemeler (${tl(satistaAlinan)}) satış tutarından sadece ${tl(Math.max(0, eksik))} eksik — ${tl(-fark)} "alınmamıştı" denemez; düşülecek ödemeyi seçin.`);
+    else {
+      satirlar.push(`Ödemelere dokunulmaz: satışta alınan ${tl(satistaAlinan)}, satış ${tl(eskiToplam)} → ${tl(-fark)} hiç alınmamıştı (kayda geçmemiş indirim).`);
+      if (eksik - -fark > 0.005) uyarilar.push(`Düzeltmeden sonra da ${tl(yuvarla(eksik + fark))} eksik kalır.`);
     }
   } else if (fark < -0.005) {
     const pay = sale.payments.find((p) => p.id === g.farkAzaltPaymentId);

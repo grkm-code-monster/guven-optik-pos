@@ -24,6 +24,8 @@ export const TUR_AD: Record<string, string> = {
   CASH: 'Nakit', CARD: 'Kart', TRANSFER: 'Havale', OPEN_ACCOUNT: 'Açık hesap', SGK: 'SGK', VAKIF: 'Vakıf/Kurum', ETICARET: 'E-ticaret', CIRO_DUZELTME: 'Ciro düzeltme',
 }
 const DUZELTILEBILIR = ['CASH', 'CARD', 'TRANSFER', 'OPEN_ACCOUNT', 'SGK', 'VAKIF']
+/** 26.12.2026 — fiyat/kalem düzeltmede toplam düşerken: fark satışta hiç alınmamıştı, ödemelere dokunulmaz */
+const ALINMADI = '__ALINMADI__'
 
 const gunTR = (iso: string) => new Date(new Date(iso).getTime() + 3 * 3600e3).toISOString().slice(0, 10)
 const saatTR = (iso: string) => new Date(new Date(iso).getTime() + 3 * 3600e3).toISOString().slice(11, 16)
@@ -537,7 +539,8 @@ export function FiyatBolumu({ saleId, items, payments, branchId, eFaturaGitti, o
       posDeviceId: farkOdeme.tur === 'CARD' ? farkOdeme.posDeviceId || null : null,
       taksit: farkOdeme.tur === 'CARD' ? Number(farkOdeme.taksit) || 1 : null,
     } : null,
-    farkAzaltPaymentId: fark < -0.005 ? azaltId || null : null,
+    farkAzaltPaymentId: fark < -0.005 && azaltId !== ALINMADI ? azaltId || null : null,
+    farkAlinmadi: fark < -0.005 && azaltId === ALINMADI,
   }
   const anahtar = JSON.stringify(govde)
 
@@ -629,6 +632,7 @@ export function FiyatBolumu({ saleId, items, payments, branchId, eFaturaGitti, o
             {fark < -0.005 && (
               <select value={azaltId} onChange={(e) => setAzaltId(e.target.value)} style={S.input}>
                 <option value="">Ödeme seçin</option>
+                <option value={ALINMADI}>Hiçbir ödemeden düşme — fark zaten alınmamıştı (kayda geçmemiş indirim)</option>
                 {payments.filter((p) => DUZELTILEBILIR.includes(p.paymentType) && Number(p.grossAmount) + fark >= -0.005).map((p) => (
                   <option key={p.id} value={p.id}>{TUR_AD[p.paymentType]} {tl(p.grossAmount)} — {trYaz(p.createdAt)}</option>
                 ))}
@@ -709,7 +713,8 @@ export function KalemBolumu({ saleId, items, payments, branchId, eFaturaGitti, o
   const govde = {
     islemler: govdeIslem,
     farkEkle: fark > 0.005 ? { tur: farkOdeme.tur, tutar: fark, tarih: farkOdeme.tarih, bankId: farkOdeme.tur === 'CARD' || farkOdeme.tur === 'TRANSFER' ? farkOdeme.bankId || null : null, posDeviceId: farkOdeme.tur === 'CARD' ? farkOdeme.posDeviceId || null : null, taksit: farkOdeme.tur === 'CARD' ? Number(farkOdeme.taksit) || 1 : null } : null,
-    farkAzaltPaymentId: fark < -0.005 ? azaltId || null : null,
+    farkAzaltPaymentId: fark < -0.005 && azaltId !== ALINMADI ? azaltId || null : null,
+    farkAlinmadi: fark < -0.005 && azaltId === ALINMADI,
   }
   const anahtar = JSON.stringify(govde)
   const eksikUrun = islemler.some((x) => x.tip !== 'CIKAR' && !x.urun)
@@ -817,6 +822,7 @@ export function KalemBolumu({ saleId, items, payments, branchId, eFaturaGitti, o
             {fark < -0.005 && (
               <select value={azaltId} onChange={(e) => setAzaltId(e.target.value)} style={S.input}>
                 <option value="">Ödeme seçin</option>
+                <option value={ALINMADI}>Hiçbir ödemeden düşme — fark zaten alınmamıştı (kayda geçmemiş indirim)</option>
                 {payments.filter((p) => DUZELTILEBILIR.includes(p.paymentType) && Number(p.grossAmount) + fark >= -0.005).map((p) => <option key={p.id} value={p.id}>{TUR_AD[p.paymentType]} {tl(p.grossAmount)} — {trYaz(p.createdAt)}</option>)}
               </select>
             )}
