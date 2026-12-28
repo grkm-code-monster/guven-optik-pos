@@ -455,6 +455,20 @@ export async function odemeDuzeltUygula(saleId: string, paymentId: string, yenil
   return { ok: true, satirlar: p.satirlar, uyarilar: p.uyarilar, odoo: odooYapilan };
 }
 
+/**
+ * 28.12.2026 — Odoo indirimi yüzde olarak 2 hane saklar (%11,11). 700/6300 gibi tam bölünmeyen indirimlerde satır
+ * kuruşlarca fazla çıkıyordu (Almina Argun: 5.600 yerine 5.600,08). Yüzde, satırı kuruşu kuruşuna veriyorsa yüzde
+ * gönderilir; vermiyorsa satır İNDİRİMSİZ net birim fiyatla yazılır (indirim %0).
+ */
+export function odooIndirim(priceUnit: number, qty: number, brutPos: number, indirimPos: number): { priceUnit: number; discountPct: number } {
+  if (!(indirimPos > 0.004) || !(brutPos > 0)) return { priceUnit, discountPct: 0 };
+  const oran = Math.min(1, indirimPos / brutPos);
+  const pct = Math.round(oran * 10000) / 100;
+  const hedef = yuvarla(priceUnit * qty * (1 - oran));
+  if (Math.abs(yuvarla(priceUnit * qty * (1 - pct / 100)) - hedef) < 0.005) return { priceUnit, discountPct: pct };
+  return { priceUnit: Math.round(priceUnit * (1 - oran) * 100) / 100, discountPct: 0 };
+}
+
 // ───────────────────────── TARİH DÜZELT ─────────────────────────
 
 export type TarihGirdi = { tarih: string; saat?: string | null; odemeIdler: string[] };
@@ -895,6 +909,8 @@ export type FiyatGirdi = {
   /** 26.12.2026 — satış toplamı düşerken: fark zaten hiç alınmamıştı (satışta ödemeler satış tutarından eksik girilmiş,
    *  indirim kayda geçmemiş). Ödemelere dokunulmaz; sadece ödemeler o kadar eksikse kabul edilir. */
   farkAlinmadi?: boolean;
+  /** 28.12.2026 — POS'ta değişiklik yok; sadece Odoo sipariş/fatura satırlarını POS tutarlarına eşitle (kuruş farkı onarımı) */
+  odooEsitle?: boolean;
 };
 
 type OdooSoSatir = { id: number; product_id: [number, string]; price_unit: number; discount: number; tax_id: number[]; product_uom_qty: number; price_total: number; invoice_lines: number[] };
@@ -963,10 +979,12 @@ async function fiyatPlanla(saleId: string, g: FiyatGirdi) {
     const { taxAmount, lineTotal } = calcInclusiveLineAmounts({ unitPrice: up, qty: it.qty, discount: dc, taxRate: tr });
     const eski = { unitPrice: Number(it.unitPrice), discount: Number(it.discount), taxRate: Number(it.taxRate ?? 0), lineTotal: Number(it.lineTotal), taxAmount: Number(it.taxAmount) };
     const yeni = { unitPrice: up, discount: dc, taxRate: tr, lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)) };
-    if (eski.unitPrice === yeni.unitPrice && Math.abs(eski.discount - yeni.discount) < 0.005 && eski.taxRate === yeni.taxRate) continue;
+    if (!g.odooEsitle && eski.unitPrice === yeni.unitPrice && Math.abs(eski.discount - yeni.discount) < 0.005 && eski.taxRate === yeni.taxRate) continue;
     degisimler.push({ item: it, ad, eski, yeni });
   }
   if (!degisimler.length) engeller.push('Hiçbir kalemde değişiklik yok.');
+  if (g.odooEsitle && degisimler.some((d) => Math.abs(d.yeni.lineTotal - d.eski.lineTotal) > 0.005)) engeller.push('Odoo eşitlemede POS tutarları değişmemeli.');
+  if (g.odooEsitle) uyarilar.push('POS tutarları aynı kalır; sadece Odoo sipariş/fatura satırları POS tutarlarına eşitlenir.');
 
   const eskiToplam = Number(sale.netTotal);
   const fark = yuvarla(degisimler.reduce((s, d) => s + (d.yeni.lineTotal - d.eski.lineTotal), 0));
@@ -1059,7 +1077,7 @@ async function fiyatPlanla(saleId: string, g: FiyatGirdi) {
       if (odoo.fatura && !fs) engeller.push(`${d.ad}: faturada karşılık gelen satır bulunamadı.`);
       const t = await resolvePosLineTax({ companyId: soCid, taxRate: d.yeni.taxRate, unitPriceInclusive: d.yeni.unitPrice });
       const brut = d.yeni.unitPrice * d.item.qty;
-      eslesme.push({ d, so: aday, fs, taxId: t.taxId, priceUnit: t.priceUnit, discountPct: brut > 0 ? Math.min(100, (d.yeni.discount / brut) * 100) : 0 });
+      eslesme.push({ d, so: aday, fs, taxId: t.taxId, ...odooIndirim(t.priceUnit, d.item.qty, brut, d.yeni.discount) });
     }
     satirlar.push(`Odoo sipariş ${odoo.so.name}: ${eslesme.filter((e) => e.so).length} satır güncellenir.`);
     if (odoo.fatura) satirlar.push(`Odoo fatura ${odoo.fatura.name}: taslağa alınır, satırlar güncellenir, yeniden onaylanır, tahsilatlar yeniden bağlanır.`);
@@ -1430,7 +1448,7 @@ async function kalemPlanla(saleId: string, g: KalemGirdi) {
       const { taxAmount, lineTotal } = calcInclusiveLineAmounts({ unitPrice: up, qty: yq, discount: dc, taxRate: tr });
       const t = await resolvePosLineTax({ companyId: soCid, taxRate: tr, unitPriceInclusive: up });
       yeni = { qty: yq, productId: is.productId, ad: p.display_name, posAd: posAd(p.display_name), categId: p.categ_id ? p.categ_id[0] : null, lotId: is.lotId ?? null, lotAd, unitPrice: up, discount: dc, taxRate: tr,
-        lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)), taxId: t.taxId, priceUnit: t.priceUnit, discountPct: up > 0 ? Math.min(100, (dc / (up * yq)) * 100) : 0 };
+        lineTotal: yuvarla(Number(lineTotal)), taxAmount: yuvarla(Number(taxAmount)), taxId: t.taxId, ...odooIndirim(t.priceUnit, yq, up * yq, dc) };
       fark += yeni.lineTotal;
     }
     adimlar.push({ tip: is.tip, eski, yeni });
