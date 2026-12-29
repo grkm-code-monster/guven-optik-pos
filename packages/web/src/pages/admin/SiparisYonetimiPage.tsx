@@ -120,6 +120,17 @@ function olcuAnahtar(o: string): string {
   return m ? String(Number(m[0])) : buyuk(o)
 }
 const tl = (n: number) => new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(n || 0)
+/** 29.12.2026 — formdaki aynı ürün: şablon + model + renk + ölçü (hepsi dolu değilse null) */
+function urunAnahtar(k: { sablonAdi?: string; marka?: string; model?: string; renk?: string; olcu?: string }): string | null {
+  if (!k.model || !k.renk || !k.olcu) return null
+  return [anahtar(k.sablonAdi || k.marka || ''), anahtar(k.model), renkAnahtar(k.renk), olcuAnahtar(k.olcu)].join('|')
+}
+/** Aynı ürünün satırları tek barkoda eşitlenir (ilk dolu barkod) */
+function barkodEsitle(kalemler: Kalem[]): Kalem[] {
+  const ilk = new Map<string, string>()
+  for (const k of kalemler) { const a = urunAnahtar(k); if (a && !k.varyantId && k.barkod && !ilk.has(a)) ilk.set(a, k.barkod) }
+  return kalemler.map((k) => { const a = urunAnahtar(k); const b = a && !k.varyantId ? ilk.get(a) : undefined; return b && k.barkod !== b ? { ...k, barkod: b } : k })
+}
 
 const kart: CSSProperties = { background: 'white', border: '1px solid #e5e7eb', borderRadius: 12, padding: 16, marginBottom: 14 }
 const etiket: CSSProperties = { fontSize: 12, fontWeight: 700, color: '#6b7280', marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.3 }
@@ -268,13 +279,25 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
   const kalemGuncelle = (key: string, d: Partial<Kalem>) =>
     setForm((f) => ({ ...f, kalemler: f.kalemler.map((x) => (x.key === key ? { ...x, ...d, kartDurum: x.varyantId ? x.kartDurum : undefined, kartMesaj: x.varyantId ? x.kartMesaj : undefined } : x)) }))
 
-  function kalemEkle(k: Omit<Kalem, 'key'>) {
+  function kalemEkle(k: Omit<Kalem, 'key'>): boolean {
+    // 29.12.2026 — yeni ürün formda zaten varsa (henüz kartı açılmamış) yeni satır açmadan adedi artır
+    const a = !k.varyantId && !k.uts ? urunAnahtar(k) : null
+    const ayniIdx = a ? form.kalemler.findIndex((x) => !x.varyantId && !x.uts && urunAnahtar(x) === a) : -1
+    if (ayniIdx >= 0) {
+      const x = form.kalemler[ayniIdx]
+      if (window.confirm(`Bu ürün formda zaten var (satır ${ayniIdx + 1}: ${x.model} ${x.renk} ${x.olcu}, adet ${x.adet}).\nAdedini ${k.adet} artırayım mı?\n\nİptal derseniz ayrı satır açılır (aynı barkodla).`)) {
+        setForm((f) => ({ ...f, kalemler: f.kalemler.map((y) => (y.key === x.key ? { ...y, adet: y.adet + k.adet, barkod: y.barkod || k.barkod } : y)) }))
+        return true
+      }
+      k = { ...k, barkod: x.barkod || k.barkod }
+    }
     setForm((f) => {
       // UTS karekodlu her ürün ayrı satırda kalır (her birinin karekodu farklı)
       const i = k.varyantId && !k.uts ? f.kalemler.findIndex((x) => x.varyantId === k.varyantId && !x.uts) : -1
       if (i >= 0) return { ...f, kalemler: f.kalemler.map((x, j) => (j === i ? { ...x, adet: x.adet + k.adet } : x)) }
-      return { ...f, kalemler: [...f.kalemler, { ...k, key: yeniKey() }] }
+      return { ...f, kalemler: barkodEsitle([...f.kalemler, { ...k, key: yeniKey() }]) }
     })
+    return false
   }
 
   async function okutEkle() {
@@ -300,6 +323,10 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
   }
 
   async function otomatikBarkodVer(key: string) {
+    const k = form.kalemler.find((x) => x.key === key)
+    const a = k ? urunAnahtar(k) : null
+    const ayni = a ? form.kalemler.find((x) => x.key !== key && !x.varyantId && x.barkod && urunAnahtar(x) === a) : undefined
+    if (ayni?.barkod) { kalemGuncelle(key, { barkod: ayni.barkod }); setBilgi(`Aynı ürünün barkodu kullanıldı: ${ayni.barkod}`); return }
     try {
       const r = await adminApi.post('/admin/siparis-yonetimi/otomatik-barkod', { adet: 1 })
       const b = r.data?.barkodlar?.[0]
@@ -315,7 +342,7 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
       const r = await adminApi.post('/admin/siparis-yonetimi/formlar', {
         id: form.id, lokasyon: form.lokasyon, tedarikciId: form.tedarikciId, tedarikciAdi: form.tedarikciAdi.trim() || null,
         aciklama: form.aciklama, beklenenTarih: form.beklenenTarih || null,
-        kalemler: form.kalemler.map((k) => ({ ...k, nitelik: nitelikYaz(k) })),
+        kalemler: barkodEsitle(form.kalemler).map((k) => ({ ...k, nitelik: nitelikYaz(k) })),
       })
       const sp: SiparisKayit = r.data?.data
       const kalemler = (sp.kalemler ?? []).map((k) => ({ ...k, key: k.key || yeniKey() }))
@@ -380,8 +407,8 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
       </div>
 
       {girisAcik && !kilitli ? (
-        <UrunGiris markalar={markalar} kategoriler={kategoriler} baslangicBarkod={girisBarkod}
-          onEkle={(k) => { kalemEkle(k); setGirisAcik(false); setGirisBarkod(''); setBilgi(`Forma eklendi: ${k.marka ?? ''} ${nitelikYaz(k as Kalem)}`) }}
+        <UrunGiris markalar={markalar} kategoriler={kategoriler} baslangicBarkod={girisBarkod} formKalemler={form.kalemler}
+          onEkle={(k) => { const birlesti = kalemEkle(k); setGirisAcik(false); setGirisBarkod(''); setBilgi(`${birlesti ? 'Adet artırıldı' : 'Forma eklendi'}: ${k.marka ?? ''} ${nitelikYaz(k as Kalem)}`) }}
           onKapat={() => setGirisAcik(false)} />
       ) : null}
 
@@ -406,14 +433,21 @@ function SiparisFormu({ form, setForm }: { form: Form; setForm: (f: Form | ((f: 
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead><tr style={{ background: '#f3f4f6', textAlign: 'left' }}>
-                {['Ürün', 'Model', 'Renk', 'Ölçü', 'Barkod', 'Adet', 'Satış', 'Maliyet', 'Kart', ''].map((h) => <th key={h} style={{ padding: '7px 6px' }}>{h}</th>)}
+                {['#', 'Ürün', 'Model', 'Renk', 'Ölçü', 'Barkod', 'Adet', 'Satış', 'Maliyet', 'Kart', ''].map((h) => <th key={h} style={{ padding: '7px 6px' }}>{h}</th>)}
               </tr></thead>
-              <tbody>{form.kalemler.map((k) => {
+              <tbody>{form.kalemler.map((k, i) => {
                 const duzenlenir = !kilitli && !k.varyantId
                 const tam = kartTam(k)
+                // 29.12.2026 — aynı ürünün önceki satırı (UTS karekodlu satırlar bilerek ayrı tutulur)
+                const a = !k.varyantId ? urunAnahtar(k) : null
+                const oncekiIdx = a ? form.kalemler.findIndex((x, j) => j < i && !x.varyantId && urunAnahtar(x) === a) : -1
+                const onceki = oncekiIdx >= 0 ? form.kalemler[oncekiIdx] : null
+                const mukerrer = onceki && !(k.uts && onceki.uts)
+                const barkodFarkli = onceki && onceki.barkod && k.barkod && onceki.barkod !== k.barkod
                 return (
-                  <tr key={k.key} style={{ borderBottom: '1px solid #f3f4f6', background: k.kartDurum === 'HATA' ? '#fef2f2' : !tam ? '#fffbeb' : undefined }}>
-                    <td style={td}>{k.marka || k.sablonAdi || k.urunAdi}<div style={{ fontSize: 11, color: '#9ca3af' }}>{(k.kategori ?? '').replace('All / ', '')}</div></td>
+                  <tr key={k.key} style={{ borderBottom: '1px solid #f3f4f6', background: k.kartDurum === 'HATA' || barkodFarkli ? '#fef2f2' : mukerrer ? '#fef9c3' : !tam ? '#fffbeb' : undefined }}>
+                    <td style={{ ...td, color: '#9ca3af' }}>{i + 1}</td>
+                    <td style={td}>{k.marka || k.sablonAdi || k.urunAdi}{mukerrer ? <div style={{ fontSize: 11, fontWeight: 700, color: '#9a3412' }}>⚠ satır {oncekiIdx + 1} ile aynı ürün</div> : null}{barkodFarkli ? <div style={{ fontSize: 11, fontWeight: 700, color: '#b91c1c' }}>barkod farklı — kayıtta {onceki!.barkod} yapılır</div> : null}<div style={{ fontSize: 11, color: '#9ca3af' }}>{(k.kategori ?? '').replace('All / ', '')}</div></td>
                     <td style={{ ...td, fontWeight: 700 }}>{duzenlenir ? <input value={k.model ?? ''} onChange={(e) => kalemGuncelle(k.key, { model: buyuk(e.target.value).replace(/\s+/g, '') })} style={{ ...kucuk, width: 100 }} /> : k.model}</td>
                     <td style={td}>{duzenlenir ? <input value={k.renk ?? ''} placeholder="renk" onChange={(e) => kalemGuncelle(k.key, { renk: e.target.value })} onBlur={(e) => kalemGuncelle(k.key, { renk: renkYaz(e.target.value, k.kategori ?? '') || undefined })} style={{ ...kucuk, width: 80 }} /> : k.renk}</td>
                     <td style={td}>{duzenlenir ? <input value={k.olcu ?? ''} placeholder="ölçü" onChange={(e) => kalemGuncelle(k.key, { olcu: e.target.value.match(/\d+/)?.[0] ?? '' })} style={{ ...kucuk, width: 56 }} /> : k.olcu}</td>
@@ -503,10 +537,11 @@ function Siparisler({ onAc }: { onAc: (sp: SiparisKayit) => void }) {
 }
 
 /** Akıllı ürün girişi: Marka → Model → Renk → Ölçü → Barkod (fiyat isteğe bağlı). Her adımda ← Geri. */
-function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: {
+function UrunGiris({ markalar, kategoriler, baslangicBarkod, formKalemler, onEkle, onKapat }: {
   markalar: Marka[]
   kategoriler: Kategori[]
   baslangicBarkod: string
+  formKalemler: Kalem[]
   onEkle: (k: Omit<Kalem, 'key'>) => void
   onKapat: () => void
 }) {
@@ -584,6 +619,13 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
     ? (olcuGrup.varyantlar.find((v) => v.model === secModel && renkAnahtar(v.renk) === secRenk) ?? null)
     : null
   const baskaYazimda: AgacVaryant | null = olcuGrup && !mevcut ? olcuGrup.varyantlar[0] ?? null : null
+  // 29.12.2026 — aynı ürün bu formda (kartı henüz açılmamış) zaten var mı
+  const formAnahtar = !mevcut ? urunAnahtar({ sablonAdi: urunAdi, marka: markaYazi, model: modelAdi, renk: renkAdi, olcu: olcuAdi }) : null
+  const formdaAyniIdx = formAnahtar ? formKalemler.findIndex((x) => !x.varyantId && urunAnahtar(x) === formAnahtar) : -1
+  const formdaAyni = formdaAyniIdx >= 0 ? formKalemler[formdaAyniIdx] : null
+  useEffect(() => {
+    if (formdaAyni?.barkod) { setBarkod(formdaAyni.barkod); setBarkodDurum({ tip: 'ok', mesaj: 'Formdaki aynı ürünün barkodu kullanılıyor' }) }
+  }, [formdaAyni?.key])
 
   // Fiyat önerisi: mevcut varyant > aynı model > markanın şablonundaki ilk varyant
   useEffect(() => {
@@ -620,6 +662,7 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
   }
 
   async function otomatikBarkod() {
+    if (formdaAyni?.barkod) { setBarkod(formdaAyni.barkod); setBarkodDurum({ tip: 'ok', mesaj: 'Formdaki aynı ürünün barkodu kullanıldı — yeni barkod üretilmedi' }); return }
     try {
       const r = await adminApi.post('/admin/siparis-yonetimi/otomatik-barkod', { adet: 1 })
       const b = r.data?.barkodlar?.[0]
@@ -785,6 +828,7 @@ function UrunGiris({ markalar, kategoriler, baslangicBarkod, onEkle, onKapat }: 
             {mevcut
               ? <>✓ Mevcut kart: <b>{mevcut.model} {mevcut.renk} {mevcut.olcu}</b>{mevcut.barkod ? ` · barkod ${mevcut.barkod}` : ' · barkodu yok'}{mevcut.aktif ? '' : ' · arşivli (girişte aktifleşir)'} — yeni kart açılmayacak</>
               : <>Yeni varyant açılacak: <b>{modelAdi} {renkAdi} {olcuAdi}</b>{secModel ? '' : ' (yeni model)'}</>}
+            {formdaAyni ? <div style={{ color: '#9a3412', marginTop: 4, fontWeight: 700 }}>⚠ Bu ürün formda zaten var: satır {formdaAyniIdx + 1} (adet {formdaAyni.adet}{formdaAyni.barkod ? `, barkod ${formdaAyni.barkod}` : ''}). "Forma ekle" deyince adedini artırmayı soracak.</div> : null}
             {baskaYazimda ? <div style={{ color: '#9a3412', marginTop: 4 }}>⚠ Aynı renk ve ölçü "{baskaYazimda.model}" yazımında zaten var (barkod {baskaYazimda.barkod ?? '—'}). Aynı ürünse 2. adımda o yazımı seçin.</div> : null}
           </div>
           <div style={{ ...etiket, marginTop: 14 }}>5 · Barkod · adet · fiyat (fiyat isteğe bağlı)</div>

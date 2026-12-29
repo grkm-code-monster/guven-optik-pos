@@ -311,7 +311,10 @@ async function kartlariAc(lokasyon: string, kalemler: FormKalem[]): Promise<Form
   }));
   const sonuc = await uygulaEnvanterImport({ lokasyonKodu: lokasyon, satirlar, sadeceKart: true, aktarimKimligi: `SIPARIS-FORMU-${Date.now()}` });
   acilacak.forEach((k) => {
-    const i = temsilciler.indexOf(tekil.get(anahtar(k))!);
+    const t = tekil.get(anahtar(k))!;
+    const i = temsilciler.indexOf(t);
+    // 29.12.2026 — aynı ürünün diğer satırları temsilcinin barkodunu alır (kullanılmayan barkod formda kalmasın)
+    if (t.barkod && k.barkod !== t.barkod) k.barkod = t.barkod;
     const r = sonuc.satirlar.find((x) => x.satirNo === i + 1);
     if (r?.durum === 'BASARILI' && r.olusturulanVaryantId) {
       k.varyantId = r.olusturulanVaryantId;
