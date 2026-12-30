@@ -233,6 +233,13 @@ function gtin(barkod: string): string {
   return String(barkod ?? '').replace(/\D/g, '').replace(/^0+/, '');
 }
 
+/** 30.12.2026 — UTS'ye tabi olmayan ürün: güneş gözlüğü, aksesuar ya da otomatik barkod (YYYYMMDD + 6 hane) */
+export function utsDisi(urunAdi: string, barkod: string): boolean {
+  const ad = String(urunAdi ?? '').toLocaleUpperCase('tr-TR');
+  if (/GÜNEŞ|GUNES|AKSESUAR/.test(ad)) return true;
+  return /^20[2-9]\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}$/.test(String(barkod ?? '').trim());
+}
+
 export async function utsGirisSonrasi(input: {
   girisNo: string;
   belgeNo: string;
@@ -251,6 +258,9 @@ export async function utsGirisSonrasi(input: {
     const g = gtin(l.barkod);
     const elle = l.utsKodu.trim() ? parseGs1DataMatrix(l.utsKodu.trim()) : null;
     if (!elle && !(g.length >= 8 && g.length <= 14)) continue;
+    // 30.12.2026 — UTS'ye tabi olmayanlar beklemeye alınmaz (elle UTS kodu okutulmadıysa):
+    // güneş gözlüğü / aksesuar ve programın verdiği otomatik barkodlar (YYYYMMDD + 6 hane, ör. 20261229000001)
+    if (!elle && utsDisi(l.urunAdi, l.barkod)) continue;
     await prisma.utsBekleyenGiris.create({
       data: {
         girisNo: input.girisNo || null,
