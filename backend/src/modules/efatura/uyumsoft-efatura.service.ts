@@ -49,6 +49,9 @@ export interface FaturaData {
   kalemler: FaturaKalem[];
   doviz?: string;
   not?: string;
+  /** 30.12.2026 — ilk gönderimde atanan ETTN; kuyrukta saklanır. Tekrar denemede önce Uyumsoft'ta bu ETTN aranır
+   *  (bağlantı koptuysa fatura zaten kesilmiş olabilir → yeni numarayla ikinci fatura kesilmez). */
+  ettn?: string;
 }
 
 interface SupplierInfo {
@@ -370,7 +373,7 @@ export function buildUBLXML(
   profileId: 'TEMELFATURA' | 'EARSIVFATURA',
   supplier?: SupplierInfo,
 ): string {
-  const uuid = randomUUID().toUpperCase();
+  const uuid = data.ettn ?? randomUUID().toUpperCase();
   const satici = supplier ?? getSupplierInfoFallback(data.sube);
 
   type KdvGrup = { matrah: number; kdvTutar: number; oran: number };
@@ -629,6 +632,16 @@ export async function eFaturaGonder(
   hata?: string;
 }> {
   const sirketId = subeToSirketAyarId(data.sube);
+  // 30.12.2026 — çift fatura koruması: önceki denemenin ETTN'i Uyumsoft giden kutusunda varsa yeniden GÖNDERME
+  if (data.ettn) {
+    const onceki = await uyumsoftEttnDurumu(data.ettn, sirketId);
+    if (onceki.var) {
+      console.log(`[eFaturaGonder] ${data.faturaNo} (ETTN ${data.ettn}) Uyumsoft'ta zaten var (${onceki.durum}) — yeniden gönderilmedi`);
+      return { basarili: true, faturaNo: data.faturaNo, uuid: data.ettn, profileId: onceki.profileId };
+    }
+  } else {
+    data.ettn = randomUUID().toUpperCase();
+  }
   let eFaturaMukellef = false;
   let alias: string | undefined;
   try {
@@ -642,8 +655,7 @@ export async function eFaturaGonder(
   let profileId: 'TEMELFATURA' | 'EARSIVFATURA' = eFaturaMukellef ? 'TEMELFATURA' : 'EARSIVFATURA';
   const supplier = await getSupplierInfo(data.sube, branch);
   let xmlContent = buildUBLXML(data, profileId, supplier);
-  const ettn =
-    xmlContent.match(/<cbc:UUID>([^<]+)<\/cbc:UUID>/)?.[1] ?? randomUUID().toUpperCase();
+  const ettn = data.ettn;
 
   try {
     let res = await sendInvoice(sirketId, {
@@ -784,10 +796,23 @@ export function isDuplicateFaturaNoError(hata?: string): boolean {
   return m.includes('11603') || (m.includes('fatura numarası') && m.includes('daha önce kullanılmış'));
 }
 
+/** 30.12.2026 — ETTN Uyumsoft giden kutusunda var mı (hatalı/iptal durumdakiler "yok" sayılır) */
+async function uyumsoftEttnDurumu(ettn: string, sirketId: string): Promise<{ var: boolean; durum?: string; profileId?: string }> {
+  try {
+    const s = await queryOutboxInvoiceStatus(ettn, sirketId);
+    if (s.sorgulandi && s.statusEnum && !isOutboxInvoiceError(s.statusEnum)) return { var: true, durum: s.statusEnum };
+  } catch {
+    // sorgu olmadıysa "yok" sayılır; numara çakışırsa Uyumsoft zaten reddeder
+  }
+  return { var: false };
+}
+
 async function reallocateFaturaDataNo(faturaData: FaturaData): Promise<FaturaData> {
+  // Önceki gönderimimiz (aynı ETTN) Uyumsoft'ta varsa numara değiştirilmez — eFaturaGonder onu başarılı sayar
+  if (faturaData.ettn && (await uyumsoftEttnDurumu(faturaData.ettn, subeToSirketAyarId(faturaData.sube))).var) return faturaData;
   const yeniNo = await allocateNextFaturaNo(faturaData.sube);
   if (yeniNo === faturaData.faturaNo) return faturaData;
-  return { ...faturaData, faturaNo: yeniNo };
+  return { ...faturaData, faturaNo: yeniNo, ettn: undefined };
 }
 
 type SaleWithItems = Sale & {
@@ -1328,15 +1353,51 @@ export async function tetikleTransferEFatura(
   });
 }
 
+// 30.12.2026 — 29.12'de Uyumsoft yavaşken kuyruk turları üst üste bindi; her tur aynı kaydı yeniden gönderip
+// yeni numarayla 31 fazla fatura kesti. Artık: tek tur, kilit içinde güncel kayıt, faturası olan kayıt gönderilmez.
+let faturaKuyrukCalisiyor = false;
+
 export async function processFaturaKuyruk(): Promise<{ islenen: number }> {
+  if (faturaKuyrukCalisiyor) {
+    console.log('[e-Fatura kuyruk] önceki tur sürüyor — bu tur atlandı');
+    return { islenen: 0 };
+  }
+  faturaKuyrukCalisiyor = true;
+  try {
+    return await processFaturaKuyrukTur();
+  } finally {
+    faturaKuyrukCalisiyor = false;
+  }
+}
+
+async function processFaturaKuyrukTur(): Promise<{ islenen: number }> {
   const bekleyenler = await prisma.faturaKuyruk.findMany({
     where: { durum: 'BEKLIYOR', deneme: { lt: 5 } },
     take: 10,
   });
 
-  for (const kayit of bekleyenler) {
-    const kuyrukSube = (JSON.parse(kayit.faturaData) as FaturaData).sube;
+  for (const ilkHal of bekleyenler) {
+    const kuyrukSube = (JSON.parse(ilkHal.faturaData) as FaturaData).sube;
     await faturaSirasiKilidi(kuyrukSube, async () => {
+    // kilit beklerken başka bir işlem bu kaydı göndermiş olabilir → güncel hali
+    const kayit = await prisma.faturaKuyruk.findUnique({ where: { id: ilkHal.id } });
+    if (!kayit || kayit.durum !== 'BEKLIYOR') return;
+    // bu transferin / satışın zaten faturası varsa yeniden gönderme
+    const mevcut = kayit.transferId
+      ? await prisma.fatura.findFirst({ where: { transferId: kayit.transferId }, orderBy: { createdAt: 'asc' } })
+      : kayit.satisId
+        ? await prisma.fatura.findFirst({ where: { satisId: kayit.satisId }, orderBy: { createdAt: 'asc' } })
+        : null;
+    if (mevcut) {
+      await prisma.faturaKuyruk.update({
+        where: { id: kayit.id },
+        data: { durum: 'GONDERILDI', gonderilenAt: new Date(), hata: `Zaten faturası var: ${mevcut.faturaNo} — yeniden gönderilmedi` },
+      });
+      if (kayit.satisId) {
+        await prisma.sale.update({ where: { id: kayit.satisId }, data: { eFaturaId: mevcut.id, eFaturaDurum: 'GONDERILDI' } });
+      }
+      return;
+    }
     let faturaData = JSON.parse(kayit.faturaData) as FaturaData;
     if (isDuplicateFaturaNoError(kayit.hata ?? '')) {
       faturaData = await reallocateFaturaDataNo(faturaData);
@@ -1401,6 +1462,9 @@ export async function processFaturaKuyruk(): Promise<{ islenen: number }> {
           deneme: kayit.deneme + 1,
           hata: sonuc.hata,
           durum: kaliciHata || kayit.deneme >= 4 ? 'BASARISIZ' : 'BEKLIYOR',
+          // 30.12.2026 — atanan ETTN saklanır: sonraki denemede önce Uyumsoft'ta aranır
+          faturaNo: faturaData.faturaNo,
+          faturaData: JSON.stringify(faturaData),
         },
       });
       if (kayit.satisId && (kaliciHata || kayit.deneme >= 4)) {
