@@ -4426,11 +4426,27 @@ function UrunGirisTab() {
   function utsKaydiSatiraUygula(kayitIdx: number, lotId: string) {
     const k = utsEslesmeyen[kayitIdx]
     if (!k || !lotId) return
-    setLotlar((prev) => prev.map((l) => (l.id === lotId
-      ? { ...l, utsKodu: formatGs1FromUtsFields(k.uno, k.lno, k.sno), utsBildirimId: k.utsBildirimId ?? null, utsKayit: k }
+    const secilen = lotlar.find((l) => l.id === lotId)
+    if (!secilen) return
+    // 30.12.2026 — lot kaydı N adetse: seçilen satır + aynı ürünün diğer boş satırları (sırayla) kalan adet kadar doldurulur
+    const urun = lotUrunAnahtar(secilen)
+    const hedefler = new Set<string>([lotId])
+    let kalanAdt = (k.kalanAdt ?? 1) - 1
+    if (kalanAdt > 0 && urun) {
+      for (const l of lotlar) {
+        if (kalanAdt <= 0) break
+        if (l.id === lotId || l.utsKodu.trim() || lotUrunAnahtar(l) !== urun) continue
+        hedefler.add(l.id)
+        kalanAdt--
+      }
+    }
+    const kod = formatGs1FromUtsFields(k.uno, k.lno, k.sno)
+    setLotlar((prev) => prev.map((l) => (hedefler.has(l.id)
+      ? { ...l, utsKodu: kod, utsBildirimId: k.utsBildirimId ?? null, utsKayit: k }
       : l)))
-    // 30.12.2026 — lot kaydının adedi bitene kadar listede kalır
-    setUtsEslesmeyen((prev) => prev.flatMap((x, i) => (i !== kayitIdx ? [x] : (x.kalanAdt ?? 1) > 1 ? [{ ...x, kalanAdt: (x.kalanAdt ?? 1) - 1 }] : [])))
+    // lot kaydının adedi bitene kadar listede kalır
+    setUtsEslesmeyen((prev) => prev.flatMap((x, i) => (i !== kayitIdx ? [x] : kalanAdt > 0 ? [{ ...x, kalanAdt }] : [])))
+    setUtsCekMesaj({ tip: 'ok', text: `${k.uno} · lot ${k.lno ?? '—'}: ${hedefler.size} satıra uygulandı${kalanAdt > 0 ? ` — ${kalanAdt} adet kaldı (aynı üründe boş satır yok, başka satır seçin)` : ''}.` })
   }
 
   /** Elle girilmiş bir belgenin kabul kayıtlarını "ürün girişi yapıldı" işaretler */
