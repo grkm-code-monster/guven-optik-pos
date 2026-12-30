@@ -37,6 +37,7 @@ export type EslesmeSatir = {
   varyantEtiketi?: string | null;
   eslesti?: boolean;
   siparisBag?: { bagdanEslesti?: boolean } | null;
+  formBag?: { dagitim?: boolean } | null;
 };
 
 export async function hafizayaYaz(g: { cariAdi: string; cariVkn?: string | null; satirlar: EslesmeSatir[] }): Promise<number> {
@@ -47,6 +48,7 @@ export async function hafizayaYaz(g: { cariAdi: string; cariVkn?: string | null;
     const urunKey = sade(s.tedarikciUrunAdi);
     if (!urunKey || !s.eslesti || !s.bizimUrunOdooId) continue;
     if (s.siparisBag?.bagdanEslesti) continue; // müşteri siparişinden gelen eşleşme hafızaya yazılmaz
+    if (s.formBag?.dagitim) continue; // 30.12.2026 — toplu satırın forma dağıtılmış parçaları (ör. VENTURA 94 → farklı modeller)
     const data = {
       tedarikciAdi: g.cariAdi?.slice(0, 200) || null,
       tedarikciUrunAdi: s.tedarikciUrunAdi.slice(0, 300),

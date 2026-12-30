@@ -48,7 +48,7 @@ import ExcelEnvanterImportTab from '../../components/depo/ExcelEnvanterImportTab
 import CamEnvanteriImportTab from '../../components/depo/CamEnvanteriImportTab'
 import MusteriSiparisPaneli, { type SiparisAday, type SiparisBag } from '../../components/depo/MusteriSiparisPaneli'
 import UtsBekleyenPaneli from '../../components/depo/UtsBekleyenPaneli'
-import SiparisFormuPaneli, { type FormAday, type FormKalemAday, type FormBag } from '../../components/depo/SiparisFormuPaneli'
+import SiparisFormuPaneli, { type FormAday, type FormKalemAday, type FormBag, type DagitimSecim } from '../../components/depo/SiparisFormuPaneli'
 import { canSeeDepoTab, type AdminUserLite } from '../../constants/ekYetki'
 
 // ── Sabitler ─────────────────────────────────────────────────
@@ -3948,6 +3948,44 @@ function UrunGirisTab() {
     setFormSatirId(null)
   }
 
+  // 30.12.2026 — toplu satır (ör. "VENTURA GÜNEŞ GÖZLÜĞÜ" 94 adet) → formun farklı kalemlerine bölünür.
+  // Her parça kalemin ürününü alır; birim fiyat / iskonto / KDV / tedarikçi adı aynen kalır (fatura toplamı değişmez).
+  // Dağıtılmayan adet ayrı, eşleşmemiş satırda kalır. Parçalar eşleştirme hafızasına yazılmaz.
+  function satiriFormaDagit(f: FormAday, secim: DagitimSecim[]) {
+    const satir = satirlar.find((x) => x.id === formSatirId)
+    if (!satir) return
+    if (satir.siparisBag) {
+      setEslestirmeMesaj({ tip: 'warn', text: 'Bu satır müşteri siparişine bağlı — önce o bağı kaldırın, sonra dağıtın.' })
+      return
+    }
+    const istenen = satir.miktar || 0
+    const toplam = secim.reduce((t, s) => t + s.adet, 0)
+    if (!toplam || toplam > istenen) {
+      setEslestirmeMesaj({ tip: 'warn', text: `Seçilen ${toplam} adet, satır ${istenen} adet — seçilen adet satırdan fazla olamaz.` })
+      return
+    }
+    const kalan = istenen - toplam
+    const yeniId = (i: number) => `s-${Date.now()}-d${i}-${Math.random().toString(36).slice(2, 6)}`
+    const bos: FaturaSatiri = {
+      ...satir, formBag: null, bizimUrunId: null, bizimUrunAdi: '', bizimUrunOdooId: null, bizimUrunProductId: null,
+      bizimUrunBarkod: undefined, varyantEtiketi: undefined, eslesti: false,
+    }
+    const parcalar: FaturaSatiri[] = secim.map((s, i) => {
+      const p = formBagUygula({ ...bos, id: i === 0 && !kalan ? satir.id : yeniId(i), miktar: s.adet }, f, s.k, true)
+      return { ...p, formBag: p.formBag ? { ...p.formBag, dagitim: true } : p.formBag }
+    })
+    if (kalan > 0) parcalar.push({ ...satir, miktar: kalan })
+    setSatirlar((prev) => prev.flatMap((x) => (x.id === satir.id ? parcalar : [x])))
+    setFormSatirId(null)
+    const kartsiz = secim.filter((s) => !s.k.varyantId || !s.k.tmplId).length
+    setEslestirmeMesaj({
+      tip: kartsiz || kalan ? 'warn' : 'ok',
+      text: `"${satir.tedarikciUrunAdi}" ${istenen} adet → Form #${f.no}'un ${secim.length} kalemine dağıtıldı (${toplam} adet).`
+        + (kalan ? ` ${kalan} adet dağıtılmadı, ayrı satırda bekliyor.` : '')
+        + (kartsiz ? ` ${kartsiz} satırın kartı açılmamış — "Bizim Ürünümüz"ü elle seçin.` : ''),
+    })
+  }
+
   function formuFaturaylaEslestir(f: FormAday) {
     const yerel = new Map(f.kalemler.map((k) => [k.key, k.kalan - (formKullanim.m.get(`${f.id}|${k.key}`) ?? 0)]))
     let baglanan = 0
@@ -5754,8 +5792,10 @@ function UrunGirisTab() {
             firmaIdleri={[cariId, fizikiTedarikciId]}
             firmaIpucu={`${cariAdi} ${fizikiTedarikciAdi}`}
             aktifSatirAdi={formSatirId ? (satirlar.find((x) => x.id === formSatirId)?.tedarikciUrunAdi || `Satır ${satirlar.findIndex((x) => x.id === formSatirId) + 1}`) : null}
+            aktifSatirAdet={formSatirId ? (satirlar.find((x) => x.id === formSatirId)?.miktar ?? null) : null}
             onSatiraBagla={satiraFormBagla}
             onFormuEslestir={formuFaturaylaEslestir}
+            onDagit={satiriFormaDagit}
             onYenile={() => void siparisFormlariniYukle()}
           />
 
