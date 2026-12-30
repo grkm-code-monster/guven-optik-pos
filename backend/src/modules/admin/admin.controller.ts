@@ -4145,7 +4145,8 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
         }));
         const u = await utsGirisSonrasi({
           girisNo: String(girisNo ?? ''),
-          belgeNo: String(faturaNo ?? '').trim() || String(req.body?.irsaliyeNo ?? '').trim(),
+          // 30.12.2026 — 4. adımda farklı UTS belge no (ör. firma teslimat no 0080660132) yazıldıysa bekleyenler o numarayla aranır
+          belgeNo: String(req.body?.utsBelgeNo ?? '').trim() || String(faturaNo ?? '').trim() || String(req.body?.irsaliyeNo ?? '').trim(),
           cariAdi: String(cariAdi ?? ''),
           sirketId: cid ?? null,
           lotlar: utsLotlar,

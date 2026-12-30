@@ -2120,7 +2120,13 @@ type UtsCekKaydi = {
   gkk?: number
   bno?: string
   gonderenKurum?: string
+  /** 30.12.2026 — kayıttaki adet (lot takipli üründe bir lot = N kutu) ve henüz satıra verilmemiş adet */
+  adt?: number
+  kalanAdt?: number
 }
+
+/** Bir UTS kaydının kaç satıra gidebileceği: seri numarasız lot kaydıysa adedi kadar, değilse 1 */
+const utsKapasite = (k: UtsCekKaydi) => (!k.sno && Number(k.adt) > 1 ? Math.floor(Number(k.adt)) : 1)
 
 function lotUrunAnahtar(lot: LotSatiri): string {
   if (lot.bizimUrunOdooId) return `odoo:${lot.bizimUrunOdooId}`
@@ -4331,16 +4337,24 @@ function UrunGirisTab() {
       }
       // Barkod (UNO) ile otomatik eşleştirme — sadece birebir aynı ürün numarası
       const sadeNo = (x: string) => x.replace(/\D/g, '').replace(/^0+/, '')
-      const kalan = [...utsSatirlar]
+      // 30.12.2026 — her kaydın kalan adedi: seri numaralıda 1, lot takipli (bir lot = N kutu) kayıtta adedi kadar
+      const kalan: UtsCekKaydi[] = utsSatirlar.map((k) => ({ ...k, kalanAdt: utsKapasite(k) }))
+      // Satırda zaten yazılı (okutulmuş / önceden uygulanmış) kodlar havuzdan düşülür — aynı seri iki satıra verilmesin
+      for (const lot of lotlar) {
+        const kod = lot.utsKodu.trim()
+        if (!kod) continue
+        const k = kalan.find((x) => (x.kalanAdt ?? 0) > 0 && formatGs1FromUtsFields(x.uno, x.lno, x.sno) === kod)
+        if (k) k.kalanAdt = (k.kalanAdt ?? 1) - 1
+      }
       let uygulanan = 0
       // Not: hesap mevcut satırlar üzerinde senkron yapılır (sayılar mesajda doğru çıksın), sonra tek seferde yazılır
       let yeniLotlar = lotlar.map((lot) => {
         if (lot.utsKodu.trim()) return lot
         const b = sadeNo(lot.barkod.trim() || lot.bizimUrunBarkod || '')
         if (!b) return lot
-        const idx = kalan.findIndex((k) => sadeNo(k.uno) === b)
-        if (idx < 0) return lot
-        const [k] = kalan.splice(idx, 1)
+        const k = kalan.find((x) => (x.kalanAdt ?? 0) > 0 && sadeNo(x.uno) === b)
+        if (!k) return lot
+        k.kalanAdt = (k.kalanAdt ?? 1) - 1
         uygulanan++
         return { ...lot, utsKodu: formatGs1FromUtsFields(k.uno, k.lno, k.sno), utsBildirimId: k.utsBildirimId ?? null, utsKayit: k }
       })
@@ -4362,7 +4376,7 @@ function UrunGirisTab() {
         if (lot.utsKodu.trim()) return lot
         const p = gucKod(lot.tedarikciUrunAdi)
         if (!p) return lot
-        const adaylar = kalan.filter((k) => gucKayit(k.urunTanimi) === p)
+        const adaylar = kalan.filter((k) => (k.kalanAdt ?? 0) > 0 && gucKayit(k.urunTanimi) === p)
         if (!adaylar.length) return lot
         const onek = lot.tedarikciUrunAdi.trim().slice(0, -9)
         const aileler = [...new Set(adaylar.map((k) => aile(k.urunTanimi)))]
@@ -4371,16 +4385,19 @@ function UrunGirisTab() {
         else if (onekAile.has(onek)) secilen = adaylar.find((k) => aile(k.urunTanimi) === onekAile.get(onek))
         if (!secilen) return lot
         if (aileler.length === 1 && onek) onekAile.set(onek, aileler[0])
-        kalan.splice(kalan.indexOf(secilen), 1)
+        secilen.kalanAdt = (secilen.kalanAdt ?? 1) - 1
         gucleUygulanan++
         return { ...lot, utsKodu: formatGs1FromUtsFields(secilen.uno, secilen.lno, secilen.sno), utsBildirimId: secilen.utsBildirimId ?? null, utsKayit: secilen }
       })
       setLotlar(yeniLotlar)
-      setUtsEslesmeyen(kalan)
+      const artan = kalan.filter((k) => (k.kalanAdt ?? 0) > 0)
+      setUtsEslesmeyen(artan)
       const kabulSayi = utsSatirlar.filter((k) => k.kaynak === 'KABUL').length
+      const toplamAdet = utsSatirlar.reduce((t, k) => t + utsKapasite(k), 0)
+      const artanAdet = artan.reduce((t, k) => t + (k.kalanAdt ?? 0), 0)
       setUtsCekMesaj({
         tip: 'ok',
-        text: `${[...new Set(utsSatirlar.map((k) => k.subeKodu).filter(Boolean))].join(', ') || subeKodu} — ${utsSatirlar.length} UTS kaydı (${kabulSayi} kabul edilmiş, ${utsSatirlar.length - kabulSayi} UTS'de bekleyen). ${uygulanan} satıra barkodla, ${gucleUygulanan} satıra dioptriyle otomatik uygulandı.${kalan.length ? ` ${kalan.length} kayıt eşleşmedi — aşağıdan hangi satıra gideceğini seçin.` : ''}`,
+        text: `${[...new Set(utsSatirlar.map((k) => k.subeKodu).filter(Boolean))].join(', ') || subeKodu} — ${utsSatirlar.length} UTS kaydı${toplamAdet !== utsSatirlar.length ? ` (${toplamAdet} adet)` : ''} (${kabulSayi} kabul edilmiş, ${utsSatirlar.length - kabulSayi} UTS'de bekleyen). ${uygulanan} satıra barkodla, ${gucleUygulanan} satıra dioptriyle otomatik uygulandı.${artan.length ? ` ${artan.length} kayıt (${artanAdet} adet) eşleşmedi — aşağıdan hangi satıra gideceğini seçin.` : ''}`,
       })
     } catch (e: unknown) {
       const err = e as { response?: { data?: { error?: string } }; message?: string }
@@ -4412,7 +4429,8 @@ function UrunGirisTab() {
     setLotlar((prev) => prev.map((l) => (l.id === lotId
       ? { ...l, utsKodu: formatGs1FromUtsFields(k.uno, k.lno, k.sno), utsBildirimId: k.utsBildirimId ?? null, utsKayit: k }
       : l)))
-    setUtsEslesmeyen((prev) => prev.filter((_, i) => i !== kayitIdx))
+    // 30.12.2026 — lot kaydının adedi bitene kadar listede kalır
+    setUtsEslesmeyen((prev) => prev.flatMap((x, i) => (i !== kayitIdx ? [x] : (x.kalanAdt ?? 1) > 1 ? [{ ...x, kalanAdt: (x.kalanAdt ?? 1) - 1 }] : [])))
   }
 
   /** Elle girilmiş bir belgenin kabul kayıtlarını "ürün girişi yapıldı" işaretler */
@@ -4575,6 +4593,8 @@ function UrunGirisTab() {
         fizikiTedarikciId,
         fizikiTedarikciAdi,
         faturaNo,
+        // 30.12.2026 — UTS kayıtlarının belge no'su faturadan farklıysa (ör. teslimat no) "UTS bekliyor" bu numarayla aranır
+        utsBelgeNo: utsBelgeNo.trim() || undefined,
         faturaReferans,
         faturaTarihi,
         faturaToplamKdvHaric: Number(faturaToplamKdvHaric),
@@ -6050,7 +6070,7 @@ function UrunGirisTab() {
                       <td style={{ padding: 4, fontFamily: 'monospace' }}>{k.uno}</td>
                       <td style={{ padding: 4 }}>{k.lno ?? '—'}</td>
                       <td style={{ padding: 4 }}>{k.sno ?? '—'}</td>
-                      <td style={{ padding: 4 }}>{k.urunTanimi ?? '—'}</td>
+                      <td style={{ padding: 4 }}>{k.urunTanimi ?? '—'}{(k.kalanAdt ?? 1) > 1 ? <b style={{ color: '#6d28d9' }}> · {k.kalanAdt} adet kaldı</b> : null}</td>
                       <td style={{ padding: 4, fontWeight: 700 }}>{k.subeKodu ?? '—'}</td>
                       <td style={{ padding: 4 }}>{k.kaynak === 'KABUL' ? 'Kabul edilmiş' : "UTS'de bekliyor (kayıtta kabul edilir)"}</td>
                       <td style={{ padding: 4 }}>

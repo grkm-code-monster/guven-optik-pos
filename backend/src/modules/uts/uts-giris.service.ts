@@ -39,7 +39,14 @@ export type UtsBelgeKaydi = {
   bno?: string;
   gonderenKurum?: string;
   utsBildirimId?: string;
+  /** 30.12.2026 — kayıttaki adet (seri numarasız, lot takipli üründe 1'den büyük olabilir: bir lot = N kutu) */
+  adt?: number;
 };
+
+/** Bir UTS kaydının kaç ürün satırına gidebileceği: seri numarasız lot kaydıysa adedi kadar, değilse 1 */
+export function kayitKapasite(k: { sno?: string; adt?: number }): number {
+  return !k.sno && Number(k.adt) > 1 ? Math.floor(Number(k.adt)) : 1;
+}
 
 type SubeUts = { subeKodu: string; branchId: string; kurumNo: string | null; token: string; ortam: string };
 
@@ -82,7 +89,7 @@ export async function belgeTumSubelerde(belgeNo: string, oncelikliSube?: string)
       const key = anahtar(k.barkod, k.lotNo ?? undefined, k.seriNo ?? undefined);
       if (gorulen.has(key)) continue;
       gorulen.add(key);
-      kayitlar.push({ uno: k.barkod, lno: k.lotNo ?? undefined, sno: k.seriNo ?? undefined, urunTanimi, kaynak: 'KABUL', subeKodu: b.branch.code, utsBildirimId: b.id });
+      kayitlar.push({ uno: k.barkod, lno: k.lotNo ?? undefined, sno: k.seriNo ?? undefined, urunTanimi, kaynak: 'KABUL', subeKodu: b.branch.code, utsBildirimId: b.id, adt: k.adet ?? 1 });
     }
   }
 
@@ -104,7 +111,7 @@ export async function belgeTumSubelerde(belgeNo: string, oncelikliSube?: string)
         gorulen.add(key);
         kayitlar.push({
           uno: r.uno, lno: r.lno, sno: r.sno, urunTanimi: r.urunTanimi, kaynak: 'BEKLEYEN', subeKodu: sube.subeKodu,
-          bid: r.bid, gkk: r.gkk, bno: r.bno ?? bno, gonderenKurum: r.gonderenKurum,
+          bid: r.bid, gkk: r.gkk, bno: r.bno ?? bno, gonderenKurum: r.gonderenKurum, adt: Number((r as { adt?: number }).adt) || 1,
         });
       }
     } catch (e) {
@@ -171,29 +178,38 @@ async function kabulEtVeDagit(
   const basarili = new Set<UtsBelgeKaydi>();
 
   // 1) Gelen mağazada kabul
-  const xGrup = new Map<string, UtsBelgeKaydi[]>();
+  // 30.12.2026 — aynı UTS kaydına bağlı birden çok satır (lot takipli, bir lot = N kutu) tek bildirimde, adet = satır sayısı
+  const xGrup = new Map<string, Array<{ temsil: UtsBelgeKaydi; uyeler: UtsBelgeKaydi[] }>>();
+  const kayitGrubu = new Map<string, { temsil: UtsBelgeKaydi; uyeler: UtsBelgeKaydi[] }>();
+  const kabulIsaretli = new Set<string>();
   for (const { kayit } of lotlar) {
     if (kayit.kaynak === 'KABUL') {
       basarili.add(kayit);
-      if (kayit.utsBildirimId) {
+      if (kayit.utsBildirimId && !kabulIsaretli.has(kayit.utsBildirimId)) {
+        kabulIsaretli.add(kayit.utsBildirimId);
         await prisma.utsBildirim.update({ where: { id: kayit.utsBildirimId }, data: { urunGirisiYapildiMi: true, urunGirisiTarihi: new Date() } }).catch(() => undefined);
       }
       continue;
     }
+    const key = `${kayit.subeKodu}|${kayit.bid ?? ''}|${anahtar(kayit.uno, kayit.lno, kayit.sno)}`;
+    const var_ = kayitGrubu.get(key);
+    if (var_) { var_.uyeler.push(kayit); continue; }
+    const yeni = { temsil: kayit, uyeler: [kayit] };
+    kayitGrubu.set(key, yeni);
     const g = xGrup.get(kayit.subeKodu) ?? [];
-    g.push(kayit);
+    g.push(yeni);
     xGrup.set(kayit.subeKodu, g);
   }
-  for (const [x, kayitlar] of xGrup) {
+  for (const [x, gruplar] of xGrup) {
     try {
       const sonuc = await bekleyenAlmaTopluBildir({
         subeKodu: x,
-        satirlar: kayitlar.map((k) => ({ uno: k.uno, lno: k.lno, sno: k.sno, bno: k.bno, gkk: k.gkk, gonderenKurum: k.gonderenKurum, bid: k.bid, adt: 1, urunTanimi: k.urunTanimi } as never)),
+        satirlar: gruplar.map(({ temsil: k, uyeler }) => ({ uno: k.uno, lno: k.lno, sno: k.sno, bno: k.bno, gkk: k.gkk, gonderenKurum: k.gonderenKurum, bid: k.bid, adt: uyeler.length, urunTanimi: k.urunTanimi } as never)),
       });
       sonuc.forEach((r, i) => {
         if (r.durum === 'GONDERILDI') {
-          kabul++;
-          basarili.add(kayitlar[i]);
+          kabul += gruplar[i].uyeler.length;
+          for (const u of gruplar[i].uyeler) basarili.add(u);
         } else {
           kabulHata.push(`${x} · ${r.uno}: ${r.hata ?? 'kabul edilemedi'}`);
         }
@@ -213,7 +229,10 @@ async function kabulEtVeDagit(
     if (!hedefSube || !basarili.has(kayit)) continue;
     const key = `${kayit.subeKodu}>${hedefSube}`;
     const g = xyGrup.get(key) ?? [];
-    g.push({ barkod: kayit.uno, lotNo: kayit.lno ?? null, seriNo: kayit.sno ?? null, adet: 1 });
+    // 30.12.2026 — aynı ürün + lot (seri numarasız) tek kalemde toplanır
+    const ayni = !kayit.sno ? g.find((x) => x.barkod === kayit.uno && (x.lotNo ?? null) === (kayit.lno ?? null) && !x.seriNo) : undefined;
+    if (ayni) ayni.adet = (ayni.adet ?? 1) + 1;
+    else g.push({ barkod: kayit.uno, lotNo: kayit.lno ?? null, seriNo: kayit.sno ?? null, adet: 1 });
     xyGrup.set(key, g);
   }
   for (const [key, kalemler] of xyGrup) {
@@ -303,6 +322,33 @@ async function lotaUtsYaz(lotNo: string, odooLotId: number | null, kod: string):
   }
 }
 
+/** 30.12.2026 — aynı UTS kaydına bağlanan birden çok bekleyen satır (lot = N kutu): tek kabul, her satır tamamlanır */
+async function bekleyenleriTamamla(
+  rows: Array<{ id: string; lotNo: string; odooLotId: number | null; belgeNo: string | null; hedefSube: string | null; siparisId: string | null }>,
+  kayit: UtsBelgeKaydi,
+  subeler: SubeUts[],
+): Promise<number> {
+  if (rows.length === 1) return (await bekleyeniTamamla(rows[0], kayit, subeler)).ok ? 1 : 0;
+  const kopyalar = rows.map(() => ({ ...kayit }));
+  const r = await kabulEtVeDagit(rows.map((row, i) => ({ kayit: kopyalar[i], hedefSube: row.hedefSube })), rows[0].belgeNo ?? kayit.bno ?? '', subeler);
+  let n = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!r.basarili.has(kopyalar[i])) {
+      const mesaj = r.kabulHata.join('; ') || 'Kabul edilemedi';
+      await prisma.utsBekleyenGiris.update({ where: { id: row.id }, data: { deneme: { increment: 1 }, sonDeneme: new Date(), mesaj } });
+      continue;
+    }
+    const kod = formatGs1(kayit.uno, kayit.lno, kayit.sno);
+    try { await lotaUtsYaz(row.lotNo, row.odooLotId, kod); } catch { /* lot yazılamazsa kayıt yine tamamlanır */ }
+    if (row.siparisId) await prisma.ozelSiparisKarekod.create({ data: { siparisId: row.siparisId, karekod: kod } }).catch(() => undefined);
+    const mesaj = [`${kayit.subeKodu}'te kabul edildi`, ...r.aktarimHata].join(' · ');
+    await prisma.utsBekleyenGiris.update({ where: { id: row.id }, data: { durum: 'TAMAM', utsKodu: kod, utsSube: kayit.subeKodu, sonDeneme: new Date(), deneme: { increment: 1 }, mesaj } });
+    n++;
+  }
+  return n;
+}
+
 /** Bekleyen kayıt için UTS kaydı bulunduğunda: kabul, gerekiyorsa aktarım, lota ve siparişe UTS kodu. */
 async function bekleyeniTamamla(
   row: { id: string; lotNo: string; odooLotId: number | null; belgeNo: string | null; hedefSube: string | null; siparisId: string | null },
@@ -347,25 +393,29 @@ export async function utsBekleyenleriKontrolEt(): Promise<{ bakilan: number; tam
   let tamamlanan = 0;
   for (const [belgeNo, grup] of belgeler) {
     const { kayitlar } = await belgeTumSubelerde(belgeNo);
-    const kalan = kayitlar.filter((k) => k.kaynak === 'BEKLEYEN' || k.kaynak === 'KABUL');
+    // 30.12.2026 — lot takipli (seri numarasız) kayıt adedi kadar satıra gider
+    const kalan = kayitlar.filter((k) => k.kaynak === 'BEKLEYEN' || k.kaynak === 'KABUL').map((k) => ({ k, kap: kayitKapasite(k) }));
+    const atama = new Map<UtsBelgeKaydi, typeof grup>();
     for (const row of grup) {
       let idx = -1;
       const elle = row.utsKodu ? parseGs1DataMatrix(row.utsKodu) : null;
       if (elle) {
-        idx = kalan.findIndex((k) => gtin(k.uno) === gtin(elle.gtin14) && (!elle.serial || k.sno === elle.serial) && (!elle.lot || k.lno === elle.lot));
+        idx = kalan.findIndex(({ k, kap }) => kap > 0 && gtin(k.uno) === gtin(elle.gtin14) && (!elle.serial || k.sno === elle.serial) && (!elle.lot || k.lno === elle.lot));
       }
       if (idx < 0 && row.barkod) {
         const b = gtin(row.barkod);
-        const adaylar = kalan.map((k, i) => ({ k, i })).filter(({ k }) => gtin(k.uno) === b);
-        if (adaylar.length) idx = adaylar[0].i;
+        idx = kalan.findIndex(({ k, kap }) => kap > 0 && gtin(k.uno) === b);
       }
       if (idx < 0) {
         await prisma.utsBekleyenGiris.update({ where: { id: row.id }, data: { deneme: { increment: 1 }, sonDeneme: new Date() } });
         continue;
       }
-      const [kayit] = kalan.splice(idx, 1);
-      const s = await bekleyeniTamamla(row, kayit, subeler);
-      if (s.ok) tamamlanan++;
+      kalan[idx].kap--;
+      const kayit = kalan[idx].k;
+      atama.set(kayit, [...(atama.get(kayit) ?? []), row]);
+    }
+    for (const [kayit, satirlar] of atama) {
+      tamamlanan += await bekleyenleriTamamla(satirlar, kayit, subeler);
     }
   }
   return { bakilan: rows.length, tamamlanan, zamanAsimi: eski.count };
