@@ -16,6 +16,7 @@
  */
 import { execute, ODOO_ALL_COMPANY_IDS } from '../odoo/odoo.service';
 import { LOKASYON_ID_MAP } from '../odoo/odooLocations';
+import { utsKoduAlanEslesir } from '../odoo/gs1-parser.util';
 import { sonBasimlarLot, sonBasimlarVaryant, type SonBasim } from '../etiket/etiket-basim.service';
 
 const CTX = { context: { active_test: false, allowed_company_ids: ODOO_ALL_COMPANY_IDS } };
@@ -560,6 +561,11 @@ export async function etiketMerkeziOkut(
         const enUzun = cekirdekli[0].c.length;
         eslesen = cekirdekli.filter((x) => x.c.length === enUzun).map((x) => x.l);
       }
+    }
+    if (!eslesen.length) {
+      // 31.12.2026 — alan sırası farklı okutma (01·21 seri·11 tarih·10 lot ↔ kayıtta 01·10 lot·21 seri):
+      // karekod alanlarına ayrılıp GTIN + seri (+ lot) ile karşılaştırılır
+      eslesen = adaylar.filter((l) => typeof l.x_uts_kodu === 'string' && utsKoduAlanEslesir(l.x_uts_kodu, kod));
     }
     if (!eslesen.length) return { ok: false, mesaj: 'Bu UTS karekodu sistemde hiçbir ürüne kayıtlı değil' };
     if (eslesen.length > 1) {
