@@ -1,7 +1,11 @@
 import * as soap from 'soap';
 import { prisma } from '../../database/prisma';
 
-const WSDL_URL = 'http://efatura.uyumsoft.com.tr/Services/BasicIntegration?wsdl';
+// 31.12.2026 — Uyumsoft HTTP servislerini 4 Ocak 2027'de kapatıyor. BasicIntegration HTTPS'te yok (404);
+// aynı işlemleri (aynı girdi/çıktı) sunan Integration servisi HTTPS'te açık ve WS-Security ister
+// (e-İrsaliye'nin DespatchIntegration bağlantısıyla aynı yöntem). Test: GetSystemDate/IsEInvoiceUser/GetUserAliasses ✓
+const WSDL_URL = 'https://efatura.uyumsoft.com.tr/Services/Integration?wsdl';
+const SERVIS_ADRESI = 'https://efatura.uyumsoft.com.tr/Services/Integration';
 
 export const DEFAULT_SIRKET_ID = 'ng';
 
@@ -48,16 +52,9 @@ export async function getClient(sirketId: string = DEFAULT_SIRKET_ID): Promise<s
   if (existing) return existing;
 
   const creds = await getCredentialsForSirket(sirketId);
-  const client = await soap.createClientAsync(WSDL_URL, {
-    wsdl_headers: {
-      Authorization: 'Basic ' + Buffer.from(
-        `${creds.username}:${creds.password}`,
-      ).toString('base64'),
-    },
-  });
-  client.setSecurity(
-    new soap.BasicAuthSecurity(creds.username, creds.password),
-  );
+  const client = await soap.createClientAsync(WSDL_URL);
+  client.setEndpoint(SERVIS_ADRESI); // her istek HTTPS'e gitsin (tarif dosyası ne derse desin)
+  client.setSecurity(new soap.WSSecurity(creds.username, creds.password));
   clients.set(sirketId, client);
   return client;
 }
