@@ -200,10 +200,12 @@ export async function resolveTemplateVariantAverages(
       continue;
     }
     const satisToplam = variants.reduce((sum, v) => sum + v.lst_price, 0);
-    const maliyetToplam = variants.reduce((sum, v) => sum + (costMap.get(v.id) ?? 0), 0);
+    // 31.12.2026 — ortalama maliyet yalnızca maliyeti OLAN varyantlardan (alınmamış varyantların 0'ı ortalamayı düşürmesin)
+    const maliyetler = variants.map((v) => costMap.get(v.id) ?? 0).filter((m) => m > 0);
+    const maliyetToplam = maliyetler.reduce((sum, m) => sum + m, 0);
     map.set(tmplId, {
       ortalamaSatis: Math.round((satisToplam / count) * 100) / 100,
-      ortalamaMaliyet: Math.round((maliyetToplam / count) * 100) / 100,
+      ortalamaMaliyet: maliyetler.length ? Math.round((maliyetToplam / maliyetler.length) * 100) / 100 : 0,
       varyantSayisi: count,
     });
   }

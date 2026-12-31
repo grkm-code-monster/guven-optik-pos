@@ -3651,11 +3651,18 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
     try {
       const bugununKuru = await getOrFetchTodayRate();
       const girisTarihiVal = faturaTarihi ? new Date(faturaTarihi) : new Date();
+      // 31.12.2026 — maliyet = İSKONTO SONRASI net birim fiyat (KDV hariç); aynı değer Odoo kartına
+      // "son alış fiyatı" olarak da yazılır (kart daha önce açılmış olsa bile)
+      const kartMaliyeti = new Map<number, number>();
       for (const satir of satirList) {
-        const birimFiyatTl = Number(satir.birimFiyat);
+        const listeFiyat = Number(satir.birimFiyat);
+        if (!listeFiyat) continue;
+        const iskonto = Math.min(100, Math.max(0, Number(satir.iskonto) || 0));
+        const birimFiyatTl = Math.round(listeFiyat * (1 - iskonto / 100) * 100) / 100;
         if (!birimFiyatTl) continue;
         const maliyetProductId = await resolveProductVariantId(satir.bizimUrunOdooId, satir.bizimUrunProductId, cid);
         if (!maliyetProductId) continue;
+        kartMaliyeti.set(maliyetProductId, birimFiyatTl);
         await prisma.urunGirisMaliyet.create({
           data: {
             odooUrunId: maliyetProductId,
@@ -3670,6 +3677,21 @@ router.post('/urun-giris', async (req: Request, res: Response) => {
             tutarEur: new Prisma.Decimal(birimFiyatTl / bugununKuru.eur),
           },
         });
+      }
+      // Odoo kartına son alış maliyeti — aynı fiyatlı kartlar tek çağrıda, tüm şirketlere
+      try {
+        const fiyataGore = new Map<number, number[]>();
+        for (const [pid, f] of kartMaliyeti) fiyataGore.set(f, [...(fiyataGore.get(f) ?? []), pid]);
+        for (const companyId of ODOO_ALL_COMPANY_IDS) {
+          for (const [f, pids] of fiyataGore) {
+            for (let i = 0; i < pids.length; i += 200) {
+              await execute('product.product', 'write', [pids.slice(i, i + 200), { standard_price: f }], {}, companyId);
+            }
+          }
+        }
+      } catch (kartErr: any) {
+        console.warn('[urun-giris] kart maliyeti yazılamadı:', odooErrText(kartErr));
+        hatalar.push('⚠️ Ürün kartlarına maliyet yazılamadı — giriş tamamlandı, maliyet sonradan düzeltilebilir.');
       }
     } catch (maliyetErr: any) {
       console.warn('[urun-giris] maliyet döviz kaydı hatası:', maliyetErr?.message);
