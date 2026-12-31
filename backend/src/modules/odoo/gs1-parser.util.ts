@@ -352,3 +352,36 @@ export function gs1EnIyiCozum(ham: string): { gtin14: string; lot?: string; seri
   const b = gecerli[0];
   return { gtin14: m[1], lot: b.lot, serial: b.serial };
 }
+
+/**
+ * 31.12.2026 — Kayıtlı UTS kodu ile okutulan karekodu ALAN ALAN karşılaştırır (harf harf değil).
+ * Aynı ürün karekodu, alan sırası farklı (kayıtta 01·10 lot·21 seri, okutmada 01·21 seri·11 tarih·10 lot)
+ * ya da üretim/son kullanma tarihi olan/olmayan biçimde gelebilir. Kural:
+ *  - GTIN aynı olmalı;
+ *  - okutulanda seri varsa kayıtlıda da AYNI seri bulunmalı (seri yoksa lot aynı olmalı);
+ *  - kayıtlı kodun geri kalanı yalnızca okutulanın lotu, serisi ve geçerli tarih alanlarından (11/17) oluşmalı —
+ *    kayıtlıda farklı bir lot/seri varsa eşleşmez.
+ */
+export function utsKoduAlanEslesir(kayitli: string | null | undefined, okunan: string): boolean {
+  if (!kayitli) return false;
+  const o = gs1EnIyiCozum(okunan);
+  if (!o || (!o.serial && !o.lot)) return false;
+  const nrm = (s: string) => String(s ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const s = nrm(kayitli);
+  if (!s.startsWith(`01${o.gtin14}`)) return false;
+  const geri = s.slice(16);
+  const seri = o.serial ? `21${nrm(o.serial)}` : '';
+  const lot = o.lot ? `10${nrm(o.lot)}` : '';
+  const tarihGecerli = (d: string) => /^\d{6}$/.test(d) && +d.slice(2, 4) >= 1 && +d.slice(2, 4) <= 12 && +d.slice(4, 6) <= 31;
+  const gez = (i: number, seriVar: boolean, lotVar: boolean, tarihler: Set<string>): boolean => {
+    if (i === geri.length) return (seri ? seriVar : lotVar);
+    if (seri && !seriVar && geri.startsWith(seri, i) && gez(i + seri.length, true, lotVar, tarihler)) return true;
+    if (lot && !lotVar && geri.startsWith(lot, i) && gez(i + lot.length, seriVar, true, tarihler)) return true;
+    const ai = geri.slice(i, i + 2);
+    if ((ai === '11' || ai === '17') && !tarihler.has(ai) && tarihGecerli(geri.slice(i + 2, i + 8))) {
+      return gez(i + 8, seriVar, lotVar, new Set([...tarihler, ai]));
+    }
+    return false;
+  };
+  return gez(0, false, false, new Set());
+}

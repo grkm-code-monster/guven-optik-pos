@@ -92,7 +92,7 @@ import { getOrCreateStockLot, isLotAvailableForReceipt } from './stock-lot.servi
 import { getOrFetchTodayRate } from './doviz-kuru.service';
 import { syncPersonelSubeFromUserId, syncOdooEmployeeIdFromPersonel, syncOdooEmployeeIdFromUser, syncEkYetkilerFromPersonel } from './personel-sube-sync';
 import { filterSecilebilirEkYetkiler } from './ek-yetki';
-import { utsKosullari, veyaDomain } from '../odoo/gs1-parser.util';
+import { utsKosullari, utsKoduAlanEslesir, veyaDomain } from '../odoo/gs1-parser.util';
 
 const ODOO_ALL_COMPANIES_KWARGS = {
   context: { allowed_company_ids: [...ODOO_ALL_COMPANY_IDS] },
@@ -4389,6 +4389,11 @@ router.get('/transfer-urun-ara', async (req, res) => {
           .filter((x) => x.c.length > 18 && norm.startsWith(x.c))
           .sort((a, b) => b.c.length - a.c.length)
         if (c.length) lots = c.filter((x) => x.c.length === c[0].c.length).map((x) => x.l)
+      }
+      if (!lots.length) {
+        // 31.12.2026 — Alan sırası farklı okutma (01·21 seri·11 tarih·10 lot ↔ kayıtta 01·10 lot·21 seri):
+        // karekod alanlarına ayrılıp GTIN + seri (+ lot) ile karşılaştırılır
+        lots = adaylar.filter((l) => typeof l.x_uts_kodu === 'string' && utsKoduAlanEslesir(l.x_uts_kodu, String(req.query.q ?? '')))
       }
     } else if (/^01\d{14}10/.test(q)) {
       // Kendi etiketimiz: 01 + GTIN + 10 + lot (+21 seri) → lot adı
